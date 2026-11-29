@@ -120,6 +120,7 @@ class TranslatorSettings(context: Context) {
 
     /** Language names as the user typed them, e.g. "Japanese" / "English". */
     var sourceLang by mutableStateOf(prefs.getString("source_lang", "Japanese") ?: "Japanese")
+    var secondarySourceLangs by mutableStateOf(prefs.getString("secondary_source_langs", "").orEmpty())
     var targetLang by mutableStateOf(prefs.getString("target_lang", "English") ?: "English")
     var globalBubbleScale by mutableFloatStateOf(prefs.getFloat("global_bubble_scale", 1.0f))
     var bubbleOpacity by mutableFloatStateOf(prefs.getFloat("bubble_opacity", 1.0f))
@@ -290,6 +291,7 @@ class TranslatorSettings(context: Context) {
         ocrUserPrompt = prefs.getString("ocr_user_prompt", "").orEmpty()
 
         sourceLang = prefs.getString("source_lang", "Japanese") ?: "Japanese"
+        secondarySourceLangs = prefs.getString("secondary_source_langs", "").orEmpty()
         targetLang = prefs.getString("target_lang", "English") ?: "English"
         globalBubbleScale = prefs.getFloat("global_bubble_scale", 1.0f)
         bubbleOpacity = prefs.getFloat("bubble_opacity", 1.0f)
@@ -323,6 +325,7 @@ class TranslatorSettings(context: Context) {
         // A field left empty must not reach the prompt: fall back to the
         // defaults, and turn a bare code into its name.
         sourceLang = normalizeLanguage(sourceLang, "Japanese")
+        secondarySourceLangs = parseSecondaryLanguages(secondarySourceLangs).joinToString(", ")
         targetLang = normalizeLanguage(targetLang, "English")
         prefs.edit()
             .putString("gemini_api_keys", geminiApiKeysRaw)
@@ -330,6 +333,7 @@ class TranslatorSettings(context: Context) {
             .putString("gemini_models", geminiModels.joinToString("\n"))
             .putString("gemini_user_prompt", geminiUserPrompt)
             .putString("source_lang", sourceLang)
+            .putString("secondary_source_langs", secondarySourceLangs)
             .putString("target_lang", targetLang)
             .putString("gemini_system_prompt", geminiSystemPrompt)
             .putInt("gemini_system_prompt_version", 3)
@@ -497,14 +501,41 @@ class TranslatorSettings(context: Context) {
             else -> code
         }
 
+        fun parseSecondaryLanguages(raw: String): List<String> {
+            val seen = HashSet<String>()
+            return raw.split(',', ';', '\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { getLanguageName(it) }
+                .filter { seen.add(it.lowercase()) }
+        }
+
+        fun formatSourceLanguages(sourceLang: String, secondarySourceLangs: String): String {
+            val primary = getLanguageName(sourceLang.trim())
+            val secondaries = parseSecondaryLanguages(secondarySourceLangs)
+                .filterNot { it.equals(primary, ignoreCase = true) }
+            return when (secondaries.size) {
+                0 -> primary
+                1 -> "$primary or ${secondaries[0]}"
+                else -> "$primary, ${secondaries.dropLast(1).joinToString(", ")}, or ${secondaries.last()}"
+            }
+        }
+
         fun formatGeminiPrompt(
             template: String,
             sourceLang: String,
             targetLang: String,
+            secondarySourceLangs: String = "",
+            appendSecondaryIfMissing: Boolean = false,
         ): String {
-            val srcName = getLanguageName(sourceLang)
+            val primary = getLanguageName(sourceLang.trim())
+            val secondaries = parseSecondaryLanguages(secondarySourceLangs)
+                .filterNot { it.equals(primary, ignoreCase = true) }
+            val srcName = formatSourceLanguages(sourceLang, secondarySourceLangs)
             val tgtName = getLanguageName(targetLang)
-            return template
+            val hasInputPlaceholder = listOf("{lang input}", "{lang_input}", "{source_lang}", "{sourceLang}")
+                .any { template.contains(it, ignoreCase = true) }
+            val formatted = template
                 .replace("{lang input}", srcName, ignoreCase = true)
                 .replace("{lang output}", tgtName, ignoreCase = true)
                 .replace("{lang_input}", srcName, ignoreCase = true)
@@ -513,6 +544,11 @@ class TranslatorSettings(context: Context) {
                 .replace("{target_lang}", tgtName, ignoreCase = true)
                 .replace("{sourceLang}", srcName, ignoreCase = true)
                 .replace("{targetLang}", tgtName, ignoreCase = true)
+            return if (appendSecondaryIfMissing && secondaries.isNotEmpty() && !hasInputPlaceholder) {
+                "$formatted\nAlso detect and translate any text written in: ${secondaries.joinToString(", ")}."
+            } else {
+                formatted
+            }
         }
     }
 }

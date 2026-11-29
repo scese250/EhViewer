@@ -258,6 +258,7 @@ class ReaderTranslationState(
                     pageIndex = index,
                     bitmap = bitmap,
                     sourceLang = settings.sourceLang,
+                    secondarySourceLangs = settings.secondarySourceLangs,
                     targetLang = settings.targetLang,
                     systemPrompt = settings.geminiSystemPrompt,
                     userPrompt = settings.geminiUserPrompt,

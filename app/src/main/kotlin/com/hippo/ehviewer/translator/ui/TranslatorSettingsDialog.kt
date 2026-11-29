@@ -240,8 +240,14 @@ fun TranslatorSettingsDialog(
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(12.dp))
 
+                val secondarySummary = TranslatorSettings.parseSecondaryLanguages(settings.secondarySourceLangs)
+                    .filterNot { it.equals(settings.sourceLang.trim(), ignoreCase = true) }
+                    .takeIf { it.isNotEmpty() }
+                    ?.joinToString(", ")
+                    ?.let { " (+ $it)" }
+                    .orEmpty()
                 Text(
-                    text = "${settings.sourceLang} → ${settings.targetLang}",
+                    text = "${settings.sourceLang}$secondarySummary → ${settings.targetLang}",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -302,6 +308,20 @@ fun TranslatorSettingsDialog(
                             onValueChange = { settings.sourceLang = it },
                             label = { Text("Language input") },
                             placeholder = { Text("Japanese") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = settings.secondarySourceLangs,
+                            onValueChange = { settings.secondarySourceLangs = it },
+                            label = { Text("Secondary input languages") },
+                            placeholder = { Text("English, Chinese (optional)") },
+                            supportingText = {
+                                Text("Comma-separated. Translated automatically without editing the prompt.")
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )

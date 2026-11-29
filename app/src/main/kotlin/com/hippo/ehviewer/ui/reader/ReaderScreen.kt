@@ -214,7 +214,6 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
         ReaderTranslationState(pageLoader, translatorSettings)
     }
     val preloadLimit by Settings.preloadImage.collectAsState()
-    var translationRestart by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         val orientation = activity.requestedOrientation
@@ -226,10 +225,6 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
         with(Settings) {
             merge(cropBorder.changesFlow(), stripExtraneousAds.changesFlow()).collect {
                 pageLoader.restart()
-                // The page bitmaps change when borders are cropped, so the
-                // bubble boxes no longer match the image.
-                translatorState.clear()
-                translationRestart++
             }
         }
     }
@@ -277,7 +272,6 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
         translatorSettings.revision,
         translatorSettings.batchSize,
         preloadLimit,
-        translationRestart,
     ) {
         if (!translatorSettings.autoTranslate) return@LaunchedEffect
         // Never OCR pages that EhViewer has not downloaded yet: the window is

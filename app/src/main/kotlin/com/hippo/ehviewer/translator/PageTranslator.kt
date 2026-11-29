@@ -83,6 +83,7 @@ object PageTranslator {
         pageIndex: Int,
         bitmap: Bitmap,
         sourceLang: String = "Japanese",
+        secondarySourceLangs: String = "",
         targetLang: String = "English",
         systemPrompt: String = TranslatorSettings.DEFAULT_SYSTEM_PROMPT,
         userPrompt: String = "",
@@ -132,6 +133,7 @@ object PageTranslator {
         suspend fun readPage(): VisionResult = translateWithGeminiVision(
             bitmap = bitmap,
             sourceLang = sourceLang,
+            secondarySourceLangs = secondarySourceLangs,
             targetLang = targetLang,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -163,6 +165,7 @@ object PageTranslator {
                     val othersTexts = translateOcrTextsWithOthersAi(
                         texts = texts,
                         sourceLang = sourceLang,
+                        secondarySourceLangs = secondarySourceLangs,
                         targetLang = targetLang,
                         systemPrompt = ocrSystemPrompt,
                         userPrompt = ocrUserPrompt,
@@ -179,6 +182,7 @@ object PageTranslator {
                         translatedTexts = translateOcrTextsWithGemini(
                             texts = texts,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = ocrSystemPrompt,
                             userPrompt = ocrUserPrompt,
@@ -197,6 +201,7 @@ object PageTranslator {
                         translatedTexts = translateOcrTextsWithGemini(
                             texts = texts,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = ocrSystemPrompt,
                             userPrompt = ocrUserPrompt,
@@ -216,6 +221,7 @@ object PageTranslator {
                     val geminiTexts = translateOcrTextsWithGemini(
                         texts = texts,
                         sourceLang = sourceLang,
+                        secondarySourceLangs = secondarySourceLangs,
                         targetLang = targetLang,
                         systemPrompt = ocrSystemPrompt,
                         userPrompt = ocrUserPrompt,
@@ -231,6 +237,7 @@ object PageTranslator {
                         translatedTexts = translateOcrTextsWithOthersAi(
                             texts = texts,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = ocrSystemPrompt,
                             userPrompt = ocrUserPrompt,
@@ -250,6 +257,7 @@ object PageTranslator {
                         translatedTexts = translateOcrTextsWithOthersAi(
                             texts = texts,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = ocrSystemPrompt,
                             userPrompt = ocrUserPrompt,
@@ -310,6 +318,7 @@ object PageTranslator {
                         val openAiRes = translateWithOpenAiVision(
                             bitmap = bitmap,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = othersAiSystemPrompt,
                             userPrompt = othersAiUserPrompt,
@@ -373,6 +382,7 @@ object PageTranslator {
                             val fallbackResult = translateWithOpenAiVision(
                                 bitmap = bitmap,
                                 sourceLang = sourceLang,
+                                secondarySourceLangs = secondarySourceLangs,
                                 targetLang = targetLang,
                                 systemPrompt = othersAiSystemPrompt,
                                 userPrompt = othersAiUserPrompt,
@@ -393,6 +403,7 @@ object PageTranslator {
                         val fallbackResult = translateWithOpenAiVision(
                             bitmap = bitmap,
                             sourceLang = sourceLang,
+                            secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
                             systemPrompt = othersAiSystemPrompt,
                             userPrompt = othersAiUserPrompt,
@@ -413,6 +424,7 @@ object PageTranslator {
                 val fallbackResult = translateWithOpenAiVision(
                     bitmap = bitmap,
                     sourceLang = sourceLang,
+                    secondarySourceLangs = secondarySourceLangs,
                     targetLang = targetLang,
                     systemPrompt = othersAiSystemPrompt,
                     userPrompt = othersAiUserPrompt,
@@ -582,20 +594,34 @@ object PageTranslator {
     private fun formatUserPrompt(
         userPrompt: String,
         sourceLang: String,
+        secondarySourceLangs: String,
         targetLang: String,
     ): String = if (userPrompt.isBlank()) {
         ""
     } else {
-        TranslatorSettings.formatGeminiPrompt(userPrompt, sourceLang, targetLang).trim()
+        TranslatorSettings.formatGeminiPrompt(
+            template = userPrompt,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            secondarySourceLangs = secondarySourceLangs,
+            appendSecondaryIfMissing = false,
+        ).trim()
     }
 
     /** The translator's rules travel outside the conversation, as the system prompt. */
     private fun systemInstruction(
         systemPrompt: String,
         sourceLang: String,
+        secondarySourceLangs: String,
         targetLang: String,
     ): JSONObject = JSONObject().apply {
-        val text = TranslatorSettings.formatGeminiPrompt(systemPrompt, sourceLang, targetLang)
+        val text = TranslatorSettings.formatGeminiPrompt(
+            template = systemPrompt,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            secondarySourceLangs = secondarySourceLangs,
+            appendSecondaryIfMissing = true,
+        )
         put(
             "parts",
             JSONArray().apply {
@@ -652,7 +678,7 @@ object PageTranslator {
     private class ReplyEntry(val start: Int, val end: Int, val value: JSONObject)
 
     private fun JSONObject.extractRawBox(): RawBox? {
-        val arr = optJSONArray("box") ?: optJSONArray("box_2d") ?: return null
+        val arr = optJSONArray("box") ?: optJSONArray("box_2d") ?: optJSONArray("bbox") ?: return null
         if (arr.length() < 4) return null
         val v0 = arr.optDouble(0, Double.NaN).toFloat()
         val v1 = arr.optDouble(1, Double.NaN).toFloat()
@@ -675,10 +701,10 @@ object PageTranslator {
             maxY = maxOf(maxY, b.y1, b.y2)
         }
         val maxGlobal = maxOf(maxX, maxY)
+        val looksLikePixels = (maxX > 1100f && sentWidth > 1100) || (maxY > 1100f && sentHeight > 1100)
         return when {
             maxGlobal <= 1.05f -> 1f to 1f
-            maxGlobal <= 100f && (rawBoxes.size > 1 || maxGlobal > 10f) -> 100f to 100f
-            maxGlobal > 1050f -> sentWidth.coerceAtLeast(1).toFloat() to sentHeight.coerceAtLeast(1).toFloat()
+            looksLikePixels -> sentWidth.coerceAtLeast(1).toFloat() to sentHeight.coerceAtLeast(1).toFloat()
             else -> 1000f to 1000f
         }
     }
@@ -693,10 +719,10 @@ object PageTranslator {
         val normY1 = (minOf(y1, y2) / scaleY).coerceIn(0f, 1f)
         val normX2 = (maxOf(x1, x2) / scaleX).coerceIn(0f, 1f)
         val normY2 = (maxOf(y1, y2) / scaleY).coerceIn(0f, 1f)
-        val left = (normX1 * bitmapWidth).toInt().coerceIn(0, bitmapWidth)
-        val top = (normY1 * bitmapHeight).toInt().coerceIn(0, bitmapHeight)
-        val right = (normX2 * bitmapWidth).toInt().coerceIn(0, bitmapWidth)
-        val bottom = (normY2 * bitmapHeight).toInt().coerceIn(0, bitmapHeight)
+        val left = (normX1 * bitmapWidth).roundToInt().coerceIn(0, bitmapWidth)
+        val top = (normY1 * bitmapHeight).roundToInt().coerceIn(0, bitmapHeight)
+        val right = (normX2 * bitmapWidth).roundToInt().coerceIn(0, bitmapWidth)
+        val bottom = (normY2 * bitmapHeight).roundToInt().coerceIn(0, bitmapHeight)
         if (right <= left || bottom <= top) return null
         return Rect(left, top, right, bottom)
     }
@@ -709,6 +735,7 @@ object PageTranslator {
     private suspend fun translateWithGeminiVision(
         bitmap: Bitmap,
         sourceLang: String,
+        secondarySourceLangs: String = "",
         targetLang: String,
         systemPrompt: String,
         userPrompt: String = "",
@@ -721,6 +748,7 @@ object PageTranslator {
         translateWithGeminiVisionOnKey(
             bitmap = bitmap,
             sourceLang = sourceLang,
+            secondarySourceLangs = secondarySourceLangs,
             targetLang = targetLang,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
@@ -738,6 +766,7 @@ object PageTranslator {
     private suspend fun translateWithGeminiVisionOnKey(
         bitmap: Bitmap,
         sourceLang: String,
+        secondarySourceLangs: String = "",
         targetLang: String,
         systemPrompt: String,
         userPrompt: String = "",
@@ -764,9 +793,11 @@ object PageTranslator {
                             )
                         },
                     )
-                    formatUserPrompt(userPrompt, sourceLang, targetLang).takeIf { it.isNotEmpty() }?.let { extra ->
-                        put(JSONObject().apply { put("text", extra) })
-                    }
+                    formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { extra ->
+                            put(JSONObject().apply { put("text", extra) })
+                        }
                 }
                 put(
                     "contents",
@@ -780,7 +811,10 @@ object PageTranslator {
                     },
                 )
                 val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_SYSTEM_PROMPT }
-                put("systemInstruction", systemInstruction(effectiveSystemPrompt, sourceLang, targetLang))
+                put(
+                    "systemInstruction",
+                    systemInstruction(effectiveSystemPrompt, sourceLang, secondarySourceLangs, targetLang),
+                )
                 put(
                     "generationConfig",
                     JSONObject().apply {
@@ -834,6 +868,7 @@ object PageTranslator {
     private suspend fun translateOcrTextsWithGemini(
         texts: List<String>,
         sourceLang: String,
+        secondarySourceLangs: String = "",
         targetLang: String,
         systemPrompt: String,
         userPrompt: String,
@@ -845,7 +880,7 @@ object PageTranslator {
     ): List<String> = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
             val textsJson = JSONArray(texts).toString()
-            val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, targetLang)
+            val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
             val promptText = if (userPromptFormatted.isNotBlank()) {
                 "$textsJson\n\nAdditional instructions:\n$userPromptFormatted"
             } else {
@@ -870,7 +905,10 @@ object PageTranslator {
                     },
                 )
                 val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_OCR_SYSTEM_PROMPT }
-                put("systemInstruction", systemInstruction(effectiveSystemPrompt, sourceLang, targetLang))
+                put(
+                    "systemInstruction",
+                    systemInstruction(effectiveSystemPrompt, sourceLang, secondarySourceLangs, targetLang),
+                )
                 put(
                     "generationConfig",
                     JSONObject().apply {
@@ -916,6 +954,7 @@ object PageTranslator {
     private suspend fun translateOcrTextsWithOthersAi(
         texts: List<String>,
         sourceLang: String,
+        secondarySourceLangs: String = "",
         targetLang: String,
         systemPrompt: String,
         userPrompt: String,
@@ -929,8 +968,14 @@ object PageTranslator {
         withContext(Dispatchers.IO) {
             val endpoint = resolveOpenAiEndpoint(baseUrl)
             val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_OCR_SYSTEM_PROMPT }
-            val formattedSysPrompt = TranslatorSettings.formatGeminiPrompt(effectiveSystemPrompt, sourceLang, targetLang)
-            val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, targetLang)
+            val formattedSysPrompt = TranslatorSettings.formatGeminiPrompt(
+                template = effectiveSystemPrompt,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                secondarySourceLangs = secondarySourceLangs,
+                appendSecondaryIfMissing = true,
+            )
+            val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
             val textsJson = JSONArray(texts).toString()
             val promptText = if (userPromptFormatted.isNotBlank()) {
                 "$textsJson\n\nAdditional instructions:\n$userPromptFormatted"
@@ -1091,7 +1136,9 @@ object PageTranslator {
             val item = extras.optJSONObject(i) ?: continue
             val translated = readText(item)
             if (translated.isBlank() || isReject(translated)) continue
-            val rect = readNormalizedRect(item, width, height) ?: continue
+            val rect = rawBoxesByIndex[-(i + 1)]?.toPixelRect(coordScaleX, coordScaleY, width, height)
+                ?: readNormalizedRect(item, width, height)
+                ?: continue
             entries += VisionEntry(
                 source = readSource(item),
                 translated = translated,
@@ -1379,6 +1426,7 @@ object PageTranslator {
     private suspend fun translateWithOpenAiVision(
         bitmap: Bitmap,
         sourceLang: String,
+        secondarySourceLangs: String = "",
         targetLang: String,
         systemPrompt: String,
         userPrompt: String = "",
@@ -1395,8 +1443,14 @@ object PageTranslator {
 
             val endpoint = resolveOpenAiEndpoint(baseUrl)
             val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_SYSTEM_PROMPT }
-            val formattedSysPrompt = TranslatorSettings.formatGeminiPrompt(effectiveSystemPrompt, sourceLang, targetLang)
-            val userInstructionText = formatUserPrompt(userPrompt, sourceLang, targetLang)
+            val formattedSysPrompt = TranslatorSettings.formatGeminiPrompt(
+                template = effectiveSystemPrompt,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                secondarySourceLangs = secondarySourceLangs,
+                appendSecondaryIfMissing = true,
+            )
+            val userInstructionText = formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
 
             val userContentArray = JSONArray().apply {
                 val textPrompt = if (userInstructionText.isNotBlank()) {
