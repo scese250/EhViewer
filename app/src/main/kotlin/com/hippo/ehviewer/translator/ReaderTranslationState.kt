@@ -190,16 +190,19 @@ class ReaderTranslationState(
         if (isSettled(index)) return translations[index]
         cached(index)?.takeIf { it.bubbles.isNotEmpty() }?.let { return it }
 
-        // Show progress while the page is still downloading.
-        statuses[index] = TranslationStatus.WaitingForPage
         try {
             return lockFor(index).withLock {
                 if (isSettled(index)) {
-                    translations[index]?.let { return@withLock it }
+                    translations[index]?.let {
+                        statuses[index] = TranslationStatus.Done
+                        return@withLock it
+                    }
                 }
                 // Another coroutine may have filled the cache while this one
                 // waited for its turn.
                 cached(index)?.takeIf { it.bubbles.isNotEmpty() }?.let { return@withLock it }
+                // Show progress while the page is still downloading.
+                statuses[index] = TranslationStatus.WaitingForPage
                 translateLocked(index, timeoutMs)
             }
         } catch (e: CancellationException) {

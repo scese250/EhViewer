@@ -1,9 +1,6 @@
 package com.hippo.ehviewer.translator
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Base64
 import java.io.ByteArrayOutputStream
@@ -52,13 +49,6 @@ object PageTranslator {
     private var slotCount = 0
     private var slots = Semaphore(1)
 
-    /**
-     * Preparing a page costs a full-size ARGB copy. Only a couple are built at
-     * the same time so a burst of parallel pages cannot run out of memory; the
-     * requests themselves still run one per key.
-     */
-    private val annotationSlots = Semaphore(2)
-
     private fun slotsFor(keys: Int): Semaphore = synchronized(slotLock) {
         val wanted = keys.coerceAtLeast(1)
         if (wanted != slotCount) {
@@ -88,7 +78,6 @@ object PageTranslator {
 
     /** A long sentence marked as SFX is a model slip: draw it as a normal balloon. */
     private const val MAX_SFX_LENGTH = 24
-    private const val GRID_CELLS = 20
 
     suspend fun translatePage(
         pageIndex: Int,
@@ -757,31 +746,8 @@ object PageTranslator {
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
     ): VisionResult = withContext(Dispatchers.IO) {
-        // The coordinate grid is drawn so the model has a visual ruler to report
-        // accurate coordinates.
-        val (imageBase64, encodedImage) = annotationSlots.withPermit {
-            val annotated = try {
-                annotateForVision(bitmap)
-            } catch (e: OutOfMemoryError) {
-                error("Not enough memory to prepare the image")
-            }
-            val size = EncodedVisionImage(
-                base64 = "",
-                sentWidth = bitmap.width,
-                sentHeight = bitmap.height,
-            )
-            val base64 = try {
-                ByteArrayOutputStream().use { stream ->
-                    if (!annotated.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, stream)) {
-                        error("No se pudo comprimir la imagen")
-                    }
-                    Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
-                }
-            } finally {
-                annotated.recycle()
-            }
-            base64 to size
-        }
+        val encodedImage = encodeVisionImage(bitmap)
+        val imageBase64 = encodedImage.base64
 
         suspend fun callModel(): JSONObject {
             val requestJson = JSONObject().apply {
@@ -1049,80 +1015,18 @@ object PageTranslator {
         return result
     }
 
-    private fun annotateForVision(bitmap: Bitmap): Bitmap {
-        val width = bitmap.width
-        val height = bitmap.height
-
-        // Never draw on the reader's bitmap: it is still pinned for display.
-        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        canvas.drawBitmap(bitmap, 0f, 0f, null)
-        drawVisionGrid(canvas, width, height)
-
-        return output
-    }
-
-    /**
-     * Ruler grid (0-1000 on both axes) so the model can report the balloon
-     * rectangles itself in normalised coordinates.
-     */
-    private fun drawVisionGrid(canvas: Canvas, width: Int, height: Int) {
-        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = max(1f, width / 900f)
-            color = 0x402962FF.toInt()
-        }
-        for (step in 1 until GRID_CELLS) {
-            val x = width * step.toFloat() / GRID_CELLS
-            val y = height * step.toFloat() / GRID_CELLS
-            canvas.drawLine(x, 0f, x, height.toFloat(), line)
-            canvas.drawLine(0f, y, width.toFloat(), y, line)
-        }
-
-        val backing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD9FFFFFF.toInt() }
-        val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF101010.toInt()
-            textSize = max(10f, width / 80f)
-            isFakeBoldText = true
-        }
-        val pad = label.textSize * 0.25f
-        val boxHeight = label.textSize + pad * 2
-        // One label per grid line (every 100 units) on all four edges: four
-        // times the reference points of the old 200-step, two-edge ruler, with
-        // no extra line drawn over the artwork. Corners are shared by two
-        // rulers, so the duplicate label is skipped instead of stacking.
-        for (value in 0..1000 step 100) {
-            val text = value.toString()
-            val boxWidth = label.measureText(text) + pad * 2
-            val x = (width * value / 1000f - boxWidth / 2f).coerceIn(0f, (width - boxWidth).coerceAtLeast(0f))
-            val y = (height * value / 1000f - boxHeight / 2f).coerceIn(0f, (height - boxHeight).coerceAtLeast(0f))
-            // Top edge (x ruler) and left edge (y ruler, first corner only).
-            drawGridLabel(canvas, backing, label, text, x, 0f, boxWidth, boxHeight)
-            if (value > 0) drawGridLabel(canvas, backing, label, text, 0f, y, boxWidth, boxHeight)
-            // Bottom edge, minus the corner the left ruler already labels.
-            if (value > 0) {
-                drawGridLabel(canvas, backing, label, text, x, height - boxHeight, boxWidth, boxHeight)
+    private fun encodeVisionImage(bitmap: Bitmap): EncodedVisionImage {
+        val base64 = ByteArrayOutputStream().use { stream ->
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, stream)) {
+                error("No se pudo comprimir la imagen")
             }
-            // Right edge, minus both corners shared with the x rulers.
-            if (value in 100..900) {
-                drawGridLabel(canvas, backing, label, text, width - boxWidth, y, boxWidth, boxHeight)
-            }
+            Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
         }
-    }
-
-    private fun drawGridLabel(
-        canvas: Canvas,
-        backing: Paint,
-        labelPaint: Paint,
-        text: String,
-        left: Float,
-        top: Float,
-        boxWidth: Float,
-        boxHeight: Float,
-    ) {
-        canvas.drawRect(left, top, left + boxWidth, top + boxHeight, backing)
-        val baseline = top + boxHeight / 2f - (labelPaint.ascent() + labelPaint.descent()) / 2f
-        canvas.drawText(text, left + (boxWidth - labelPaint.measureText(text)) / 2f, baseline, labelPaint)
+        return EncodedVisionImage(
+            base64 = base64,
+            sentWidth = bitmap.width,
+            sentHeight = bitmap.height,
+        )
     }
 
     private fun parseVisionResult(
@@ -1486,29 +1390,8 @@ object PageTranslator {
         batchSize: Int = 3,
     ): VisionResult = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
-            val (imageBase64, encodedImage) = annotationSlots.withPermit {
-                val annotated = try {
-                    annotateForVision(bitmap)
-                } catch (e: OutOfMemoryError) {
-                    error("Not enough memory to prepare the image")
-                }
-                val size = EncodedVisionImage(
-                    base64 = "",
-                    sentWidth = bitmap.width,
-                    sentHeight = bitmap.height,
-                )
-                val base64 = try {
-                    ByteArrayOutputStream().use { stream ->
-                        if (!annotated.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, stream)) {
-                            error("No se pudo comprimir la imagen")
-                        }
-                        Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
-                    }
-                } finally {
-                    annotated.recycle()
-                }
-                base64 to size
-            }
+            val encodedImage = encodeVisionImage(bitmap)
+            val imageBase64 = encodedImage.base64
 
             val endpoint = resolveOpenAiEndpoint(baseUrl)
             val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_SYSTEM_PROMPT }
