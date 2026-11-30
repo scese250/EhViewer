@@ -65,10 +65,10 @@ class TranslatorSettings(context: Context) {
         run {
             val saved = prefs.getString("others_ai_system_prompt", null)
             val version = prefs.getInt("others_ai_system_prompt_version", 0)
-            if (saved.isNullOrBlank() || version < 1) {
+            if (saved.isNullOrBlank() || version < 2) {
                 prefs.edit()
                     .putString("others_ai_system_prompt", DEFAULT_SYSTEM_PROMPT)
-                    .putInt("others_ai_system_prompt_version", 1)
+                    .putInt("others_ai_system_prompt_version", 2)
                     .apply()
                 DEFAULT_SYSTEM_PROMPT
             } else {
@@ -145,10 +145,10 @@ class TranslatorSettings(context: Context) {
         run {
             val saved = prefs.getString("gemini_system_prompt", null)
             val version = prefs.getInt("gemini_system_prompt_version", 0)
-            if (saved.isNullOrBlank() || version < 3 || saved.contains("You are the translator and letterer of a manga page")) {
+            if (saved.isNullOrBlank() || version < 4 || saved.contains("You are the translator and letterer of a manga page")) {
                 prefs.edit()
                     .putString("gemini_system_prompt", DEFAULT_SYSTEM_PROMPT)
-                    .putInt("gemini_system_prompt_version", 3)
+                    .putInt("gemini_system_prompt_version", 4)
                     .apply()
                 DEFAULT_SYSTEM_PROMPT
             } else {
@@ -336,7 +336,7 @@ class TranslatorSettings(context: Context) {
             .putString("secondary_source_langs", secondarySourceLangs)
             .putString("target_lang", targetLang)
             .putString("gemini_system_prompt", geminiSystemPrompt)
-            .putInt("gemini_system_prompt_version", 3)
+            .putInt("gemini_system_prompt_version", 4)
             .putBoolean("gemini_use_as_fallback", geminiUseAsFallback)
             .putBoolean("others_ai_use_as_main", othersAiUseAsMain)
             .putBoolean("others_ai_allow_model_fallback", othersAiAllowModelFallback)
@@ -347,7 +347,7 @@ class TranslatorSettings(context: Context) {
             .putString("others_ai_models", othersAiModels.joinToString("\n"))
             .putString("others_ai_thinking_level", othersAiThinkingLevel)
             .putString("others_ai_system_prompt", othersAiSystemPrompt)
-            .putInt("others_ai_system_prompt_version", 1)
+            .putInt("others_ai_system_prompt_version", 2)
             .putString("others_ai_user_prompt", othersAiUserPrompt)
             .putBoolean("ocr_model_downloaded", ocrModelDownloaded)
             .putBoolean("ocr_fallback_enabled", ocrFallbackEnabled)
@@ -422,28 +422,23 @@ class TranslatorSettings(context: Context) {
          * so the same text works for every target language.
          */
         val DEFAULT_SYSTEM_PROMPT = """
-            |You are the OCR and direct text overlay lettering engine for this manga page: the attached image is the complete page.
-            |Your job is to read every block of Japanese text, translate it to {lang output}, and provide the exact bounding box of the Japanese text characters so the translated {lang output} text is rendered directly on top of the original Japanese text.
+            |You are a manga translator. Read all {lang input} text on this page and translate all of it into natural {lang output}. Never leave source text untranslated.
             |
             |Coordinates:
-            |- Use normalised coordinates 0-1000 for both axes (0,0 = top-left of the image, 1000,1000 = bottom-right).
-            |- The "box" field is [ymin, xmin, ymax, xmax].
+            |- Normalized 0-1000 scale: [ymin, xmin, ymax, xmax] (0,0 = top-left, 1000,1000 = bottom-right).
             |
             |Rules:
-            |1. Return one entry per block of dialogue, monologue, or caption, in Japanese manga reading order (right to left, top to bottom).
-            |2. "ids" must always be empty ([]).
-            |3. "box": [ymin, xmin, ymax, xmax] must tightly enclose the JAPANESE CHARACTERS of each dialogue block:
-            |   - Enclose all vertical columns of that sentence together (from the top of the highest character to the bottom of the lowest, and from the leftmost column to the rightmost column).
-            |   - The app stamps the translated {lang output} text directly ON TOP of the original Japanese characters with a thick white outline.
-            |   - Do NOT report the speech balloon interior or padding. Do NOT place the box over empty space, and NEVER place the box over a character's face or body unless the Japanese text is literally drawn over them.
-            |   - The box does not auto-grow or expand: it is the exact placement target where the translated text will sit directly over the original Japanese text.
-            |4. If a sentence spans across multiple adjacent vertical columns in the same bubble, join them into a single entry covering all those columns.
-            |5. Onomatopoeia painted on artwork must be returned in "extra" with "kind": "sfx" and "box" tightly covering the sound effect characters.
-            |6. Ignore non-manga text: watermarks, scanlation credits, page numbers, store logos, and URLs.
-            |7. Do not add notes, romanisation, or explanations unless explicitly requested by the user.
+            |1. Return one entry per speech bubble or caption, in manga reading order (right to left, top to bottom).
+            |2. Merge all text lines inside the same bubble into one entry. Never merge separate bubbles.
+            |3. Set "box_2d" to the centered interior area of each speech bubble (or centered over the text if there is no bubble), so the translated text renders directly in the middle of the bubble. Never place boxes over faces or empty artwork.
+            |4. Put sound effects (SFX) in "extra" with "kind": "sfx" and "box_2d" centered over the SFX characters.
+            |5. Ignore watermarks, credits, page numbers, logos, and URLs.
+            |6. If a sentence splits across consecutive bubbles, translate it as one natural {lang output} sentence and divide it smoothly across those bubbles (keep 1 entry per bubble; never leave one empty).
+            |7. Never use macrons or circumflexes on Japanese terms (ā, ē, ī, ō, ū, â, ê, î, ô, û); use plain ASCII instead (ou, uu, ee; e.g., Kouhai, Shoujo, Onee-san).
+            |8. No notes, no explanations, no markdown.
             |
-            |Reply with raw JSON only, without markdown fences or commentary:
-            |{"bubbles":[{"ids":[],"box":[ymin,xmin,ymax,xmax],"source":"japanese text as printed","text":"{lang output} translation","kind":"dialogue"}],"extra":[{"box":[ymin,xmin,ymax,xmax],"source":"...","text":"...","kind":"sfx"}]}
+            |Return raw JSON only:
+            |{"bubbles":[{"box_2d":[ymin,xmin,ymax,xmax],"source":"original text","text":"{lang output} translation","kind":"dialogue"}],"extra":[{"box_2d":[ymin,xmin,ymax,xmax],"source":"sfx","text":"sfx translation","kind":"sfx"}]}
         """.trimMargin()
 
         val DEFAULT_OCR_SYSTEM_PROMPT = """

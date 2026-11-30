@@ -1341,8 +1341,7 @@ object PageTranslator {
         val bubbles = JSONArray()
         val extras = JSONArray()
         for (entry in entries.map { it.value }) {
-            val hasIds = entry.has("ids") || entry.has("box_ids") || entry.has("boxes")
-            if (hasIds) bubbles.put(entry) else extras.put(entry)
+            if (readSfx(entry)) extras.put(entry) else bubbles.put(entry)
         }
         return JSONObject().apply {
             put("bubbles", bubbles)
