@@ -65,10 +65,10 @@ class TranslatorSettings(context: Context) {
         run {
             val saved = prefs.getString("others_ai_system_prompt", null)
             val version = prefs.getInt("others_ai_system_prompt_version", 0)
-            if (saved.isNullOrBlank() || version < 2) {
+            if (saved.isNullOrBlank() || version < 3) {
                 prefs.edit()
                     .putString("others_ai_system_prompt", DEFAULT_SYSTEM_PROMPT)
-                    .putInt("others_ai_system_prompt_version", 2)
+                    .putInt("others_ai_system_prompt_version", 3)
                     .apply()
                 DEFAULT_SYSTEM_PROMPT
             } else {
@@ -145,10 +145,10 @@ class TranslatorSettings(context: Context) {
         run {
             val saved = prefs.getString("gemini_system_prompt", null)
             val version = prefs.getInt("gemini_system_prompt_version", 0)
-            if (saved.isNullOrBlank() || version < 4 || saved.contains("You are the translator and letterer of a manga page")) {
+            if (saved.isNullOrBlank() || version < 5 || saved.contains("You are the translator and letterer of a manga page")) {
                 prefs.edit()
                     .putString("gemini_system_prompt", DEFAULT_SYSTEM_PROMPT)
-                    .putInt("gemini_system_prompt_version", 4)
+                    .putInt("gemini_system_prompt_version", 5)
                     .apply()
                 DEFAULT_SYSTEM_PROMPT
             } else {
@@ -336,7 +336,7 @@ class TranslatorSettings(context: Context) {
             .putString("secondary_source_langs", secondarySourceLangs)
             .putString("target_lang", targetLang)
             .putString("gemini_system_prompt", geminiSystemPrompt)
-            .putInt("gemini_system_prompt_version", 4)
+            .putInt("gemini_system_prompt_version", 5)
             .putBoolean("gemini_use_as_fallback", geminiUseAsFallback)
             .putBoolean("others_ai_use_as_main", othersAiUseAsMain)
             .putBoolean("others_ai_allow_model_fallback", othersAiAllowModelFallback)
@@ -347,7 +347,7 @@ class TranslatorSettings(context: Context) {
             .putString("others_ai_models", othersAiModels.joinToString("\n"))
             .putString("others_ai_thinking_level", othersAiThinkingLevel)
             .putString("others_ai_system_prompt", othersAiSystemPrompt)
-            .putInt("others_ai_system_prompt_version", 2)
+            .putInt("others_ai_system_prompt_version", 3)
             .putString("others_ai_user_prompt", othersAiUserPrompt)
             .putBoolean("ocr_model_downloaded", ocrModelDownloaded)
             .putBoolean("ocr_fallback_enabled", ocrFallbackEnabled)
@@ -422,23 +422,23 @@ class TranslatorSettings(context: Context) {
          * so the same text works for every target language.
          */
         val DEFAULT_SYSTEM_PROMPT = """
-            |You are a manga translator. Read all {lang input} text on this page and translate all of it into natural {lang output}. Never leave source text untranslated.
+            |You are a manga OCR and translation engine. Read all {lang input} text on this page and translate it into natural {lang output}. Never leave source text untranslated.
             |
             |Coordinates:
-            |- Normalized 0-1000 scale: [ymin, xmin, ymax, xmax] (0,0 = top-left, 1000,1000 = bottom-right).
+            |- Normalized 0-1000 integer scale: [ymin, xmin, ymax, xmax] where (0, 0) is top-left and (1000, 1000) is bottom-right.
             |
             |Rules:
-            |1. Return one entry per speech bubble or caption, in manga reading order (right to left, top to bottom).
-            |2. Merge all text lines inside the same bubble into one entry. Never merge separate bubbles.
-            |3. Set "box_2d" to the centered interior area of each speech bubble (or centered over the text if there is no bubble), so the translated text renders directly in the middle of the bubble. Never place boxes over faces or empty artwork.
-            |4. Put sound effects (SFX) in "extra" with "kind": "sfx" and "box_2d" centered over the SFX characters.
+            |1. Return one entry per speech bubble or caption, ordered in manga reading order (right to left, top to bottom).
+            |2. Merge all lines inside the same bubble into one entry. Never merge separate bubbles.
+            |3. For "box_2d", return the tight bounding box strictly enclosing the original {lang input} text characters inside each bubble (or the text itself if there is no bubble). Exclude the bubble tail and surrounding artwork. Do not add padding or estimate a centered area.
+            |4. Put sound effects (SFX) in "extra" with "kind": "sfx" and "box_2d" tightly enclosing the SFX characters.
             |5. Ignore watermarks, credits, page numbers, logos, and URLs.
-            |6. If a sentence splits across consecutive bubbles, translate it as one natural {lang output} sentence and divide it smoothly across those bubbles (keep 1 entry per bubble; never leave one empty).
+            |6. If a sentence splits across consecutive bubbles, translate it naturally across those entries while keeping 1 entry per bubble and matching each entry's "box_2d" to its corresponding "source" text.
             |7. Never use macrons or circumflexes on Japanese terms (ā, ē, ī, ō, ū, â, ê, î, ô, û); use plain ASCII instead (ou, uu, ee; e.g., Kouhai, Shoujo, Onee-san).
-            |8. No notes, no explanations, no markdown.
+            |8. Output raw JSON only. No notes, no explanations, no markdown code fences.
             |
-            |Return raw JSON only:
-            |{"bubbles":[{"box_2d":[ymin,xmin,ymax,xmax],"source":"original text","text":"{lang output} translation","kind":"dialogue"}],"extra":[{"box_2d":[ymin,xmin,ymax,xmax],"source":"sfx","text":"sfx translation","kind":"sfx"}]}
+            |JSON format:
+            |{"bubbles":[{"source":"original text","box_2d":[ymin,xmin,ymax,xmax],"text":"{lang output} translation","kind":"dialogue"}],"extra":[{"source":"sfx","box_2d":[ymin,xmin,ymax,xmax],"text":"sfx translation","kind":"sfx"}]}
         """.trimMargin()
 
         val DEFAULT_OCR_SYSTEM_PROMPT = """
