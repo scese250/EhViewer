@@ -89,10 +89,10 @@ class TranslatorSettings(context: Context) {
         run {
             val saved = prefs.getString("ocr_system_prompt", null)
             val version = prefs.getInt("ocr_system_prompt_version", 0)
-            if (saved.isNullOrBlank() || version < 2) {
+            if (saved.isNullOrBlank() || version < CURRENT_OCR_SYSTEM_PROMPT_VERSION) {
                 prefs.edit()
                     .putString("ocr_system_prompt", DEFAULT_OCR_SYSTEM_PROMPT)
-                    .putInt("ocr_system_prompt_version", 2)
+                    .putInt("ocr_system_prompt_version", CURRENT_OCR_SYSTEM_PROMPT_VERSION)
                     .apply()
                 DEFAULT_OCR_SYSTEM_PROMPT
             } else {
@@ -353,7 +353,7 @@ class TranslatorSettings(context: Context) {
             .putBoolean("ocr_fallback_enabled", ocrFallbackEnabled)
             .putBoolean("ocr_use_others_ai_rejected_text", ocrUseOthersAiForRejectedText)
             .putString("ocr_system_prompt", ocrSystemPrompt)
-            .putInt("ocr_system_prompt_version", 1)
+            .putInt("ocr_system_prompt_version", CURRENT_OCR_SYSTEM_PROMPT_VERSION)
             .putString("ocr_user_prompt", ocrUserPrompt)
             .putString("thinking_level", thinkingLevel)
             .putString("bubble_style", bubbleStyle)
@@ -441,16 +441,23 @@ class TranslatorSettings(context: Context) {
             |{"bubbles":[{"source":"original text","box_2d":[ymin,xmin,ymax,xmax],"text":"{lang output} translation","kind":"dialogue"}],"extra":[{"source":"sfx","box_2d":[ymin,xmin,ymax,xmax],"text":"sfx translation","kind":"sfx"}]}
         """.trimMargin()
 
+        private const val CURRENT_OCR_SYSTEM_PROMPT_VERSION = 3
+
         val DEFAULT_OCR_SYSTEM_PROMPT = """
             |You are a professional manga translator.
             |Your task is to translate extracted Japanese manga dialogue blocks into {lang output}.
             |
+            |Input format:
+            |A JSON array of OCR blocks: [{"id": 0, "text": "...", "nearby": [1]}, ...]
+            |"nearby" (when present) lists the IDs of other text blocks that are spatially close on the page.
+            |
             |Rules:
-            |1. The input Japanese text is extracted by OCR and may contain recognition inaccuracies, misread characters, or missing accents. Infer the intended words and translate them accurately according to the manga context and narrative flow.
-            |2. Translate each dialogue or sound effect block naturally, preserving tone, emotion, character personality, and manga nuances.
-            |3. Maintain reading flow and concise comic lettering phrasing suitable for speech bubbles.
-            |4. Do not add explanations, romanization, or notes.
-            |5. Return a raw JSON array of translated strings matching the exact order and length of the input list:
+            |1. The input text comes from a small on-device OCR model and frequently contains split/loose words, broken characters, or nonsensical/garbled text.
+            |2. Join loose, split, or fragmented words and characters into a single coherent word or sentence. If blocks marked as "nearby" belong to the same continuous word, phrase, or speech bubble, merge them into one natural translation placed at the primary block's index and return "" for the absorbed block(s). Keep separate translations if nearby blocks are distinct bubbles.
+            |3. Correct nonsensical or garbled OCR output by inferring the intended words from manga context, grammar, and character/phonetic similarity before translating. Return "" for pure unrecoverable noise or watermarks.
+            |4. Translate each dialogue or sound effect naturally into {lang output}, preserving tone, emotion, character personality, and concise comic lettering flow.
+            |5. Do not add explanations, romanization, or notes.
+            |6. Return a raw JSON array of translated strings matching the exact order and length of the input list:
             |["translated text 1", "translated text 2", ...]
         """.trimMargin()
 

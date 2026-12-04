@@ -15,6 +15,9 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +28,7 @@ import splitties.init.appCtx
 data class OcrTextBlock(
     val text: String,
     val boundingBox: Rect,
+    val nearbyIndices: List<Int> = emptyList(),
 )
 
 object OcrManager {
@@ -128,7 +132,7 @@ object OcrManager {
     suspend fun extractTextBlocks(bitmap: Bitmap): List<OcrTextBlock> = withContext(Dispatchers.Default) {
         val image = InputImage.fromBitmap(bitmap, 0)
         val visionText = getRecognizer().process(image).awaitTask()
-        visionText.textBlocks.mapNotNull { block ->
+        val rawBlocks = visionText.textBlocks.mapNotNull { block ->
             val text = block.text.trim()
             val box = block.boundingBox
             if (text.isNotBlank() && box != null && !box.isEmpty) {
@@ -136,6 +140,41 @@ object OcrManager {
             } else {
                 null
             }
+        }
+        annotateProximity(rawBlocks, bitmap.width, bitmap.height)
+    }
+
+    /**
+     * Marks pairs of OCR blocks whose bounding boxes are spatially close on the page,
+     * so downstream text translation can join split words or fragmented lines.
+     */
+    fun annotateProximity(
+        blocks: List<OcrTextBlock>,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): List<OcrTextBlock> {
+        if (blocks.size < 2) return blocks
+        val minPageDim = min(imageWidth, imageHeight).coerceAtLeast(1).toDouble()
+        val neighbors = Array(blocks.size) { mutableListOf<Int>() }
+        for (i in blocks.indices) {
+            val a = blocks[i].boundingBox
+            val aRef = min(a.width(), a.height()).coerceAtLeast(1)
+            for (j in i + 1 until blocks.size) {
+                val b = blocks[j].boundingBox
+                val bRef = min(b.width(), b.height()).coerceAtLeast(1)
+                val dx = max(0, max(a.left - b.right, b.left - a.right))
+                val dy = max(0, max(a.top - b.bottom, b.top - a.bottom))
+                val gap = hypot(dx.toDouble(), dy.toDouble())
+                val refSize = max(aRef, bRef).toDouble()
+                val threshold = max(refSize * 1.5, minPageDim * 0.025)
+                if (gap <= threshold) {
+                    neighbors[i].add(j)
+                    neighbors[j].add(i)
+                }
+            }
+        }
+        return blocks.mapIndexed { index, block ->
+            block.copy(nearbyIndices = neighbors[index].toList())
         }
     }
 

@@ -156,14 +156,13 @@ object PageTranslator {
                 engineUsed = "Google OCR (No text)"
                 return VisionResult(emptyList())
             }
-            val texts = ocrBlocks.map { it.text }
             var translatedTexts: List<String>? = null
             var textEngine = if (textWithOthersAiFirst) "Others AI Text ($effectiveOthersModel)" else "Gemini Text"
 
             if (textWithOthersAiFirst) {
                 try {
                     val othersTexts = translateOcrTextsWithOthersAi(
-                        texts = texts,
+                        blocks = ocrBlocks,
                         sourceLang = sourceLang,
                         secondarySourceLangs = secondarySourceLangs,
                         targetLang = targetLang,
@@ -180,7 +179,7 @@ object PageTranslator {
                         othersTexts.isNotEmpty() && othersTexts.all { isReject(it) }
                     ) {
                         translatedTexts = translateOcrTextsWithGemini(
-                            texts = texts,
+                            blocks = ocrBlocks,
                             sourceLang = sourceLang,
                             secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
@@ -199,7 +198,7 @@ object PageTranslator {
                 } catch (textEx: Exception) {
                     if (ocrUseOthersAiForRejectedText && canUseGemini) {
                         translatedTexts = translateOcrTextsWithGemini(
-                            texts = texts,
+                            blocks = ocrBlocks,
                             sourceLang = sourceLang,
                             secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
@@ -219,7 +218,7 @@ object PageTranslator {
             } else {
                 try {
                     val geminiTexts = translateOcrTextsWithGemini(
-                        texts = texts,
+                        blocks = ocrBlocks,
                         sourceLang = sourceLang,
                         secondarySourceLangs = secondarySourceLangs,
                         targetLang = targetLang,
@@ -235,7 +234,7 @@ object PageTranslator {
                         geminiTexts.isNotEmpty() && geminiTexts.all { isReject(it) }
                     ) {
                         translatedTexts = translateOcrTextsWithOthersAi(
-                            texts = texts,
+                            blocks = ocrBlocks,
                             sourceLang = sourceLang,
                             secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
@@ -255,7 +254,7 @@ object PageTranslator {
                 } catch (textEx: Exception) {
                     if (ocrUseOthersAiForRejectedText && canUseOthersAi) {
                         translatedTexts = translateOcrTextsWithOthersAi(
-                            texts = texts,
+                            blocks = ocrBlocks,
                             sourceLang = sourceLang,
                             secondarySourceLangs = secondarySourceLangs,
                             targetLang = targetLang,
@@ -865,8 +864,23 @@ object PageTranslator {
         )
     }
 
+    internal fun buildOcrPayloadJson(blocks: List<OcrTextBlock>): String {
+        val array = JSONArray()
+        blocks.forEachIndexed { index, block ->
+            val obj = JSONObject().apply {
+                put("id", index)
+                put("text", block.text)
+                if (block.nearbyIndices.isNotEmpty()) {
+                    put("nearby", JSONArray(block.nearbyIndices))
+                }
+            }
+            array.put(obj)
+        }
+        return array.toString()
+    }
+
     private suspend fun translateOcrTextsWithGemini(
-        texts: List<String>,
+        blocks: List<OcrTextBlock>,
         sourceLang: String,
         secondarySourceLangs: String = "",
         targetLang: String,
@@ -879,7 +893,7 @@ object PageTranslator {
         batchSize: Int = 3,
     ): List<String> = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
-            val textsJson = JSONArray(texts).toString()
+            val textsJson = buildOcrPayloadJson(blocks)
             val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
             val promptText = if (userPromptFormatted.isNotBlank()) {
                 "$textsJson\n\nAdditional instructions:\n$userPromptFormatted"
@@ -947,12 +961,12 @@ object PageTranslator {
                 singleApiBatch = singleApiBatch,
             )
             val raw = candidateText(responseJson)
-            parseOcrTranslations(raw, texts.size)
+            parseOcrTranslations(raw, blocks.size)
         }
     }
 
     private suspend fun translateOcrTextsWithOthersAi(
-        texts: List<String>,
+        blocks: List<OcrTextBlock>,
         sourceLang: String,
         secondarySourceLangs: String = "",
         targetLang: String,
@@ -976,7 +990,7 @@ object PageTranslator {
                 appendSecondaryIfMissing = true,
             )
             val userPromptFormatted = formatUserPrompt(userPrompt, sourceLang, secondarySourceLangs, targetLang)
-            val textsJson = JSONArray(texts).toString()
+            val textsJson = buildOcrPayloadJson(blocks)
             val promptText = if (userPromptFormatted.isNotBlank()) {
                 "$textsJson\n\nAdditional instructions:\n$userPromptFormatted"
             } else {
@@ -1019,7 +1033,7 @@ object PageTranslator {
                 singleApiBatch = singleApiBatch,
             )
             val content = extractOpenAiContent(responseJson)
-            parseOcrTranslations(content, texts.size)
+            parseOcrTranslations(content, blocks.size)
         }
     }
 
