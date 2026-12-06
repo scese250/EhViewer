@@ -1,9 +1,11 @@
 package com.hippo.ehviewer.translator.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.hippo.ehviewer.translator.LocalReaderTranslation
 import com.hippo.ehviewer.translator.PageTranslation
+import com.hippo.ehviewer.translator.rescaleIfNeeded
 
 /**
  * Renders a page translation with the reader's current style settings and
@@ -20,9 +22,22 @@ fun ReaderTranslationOverlay(
 ) {
     val state = LocalReaderTranslation.current ?: return
     val settings = state.settings
+    val scaledBubbles = remember(translation, bitmapWidth, bitmapHeight) {
+        translation.bubbles.rescaleIfNeeded(
+            cachedWidth = translation.bitmapWidth,
+            cachedHeight = translation.bitmapHeight,
+            currentWidth = bitmapWidth,
+            currentHeight = bitmapHeight,
+        )
+    }
+    val debugHeader = if (settings.debugMode) {
+        "${translation.engineName} | Scale:${translation.coordScaleInfo ?: "cached"} | Trans:${translation.bitmapWidth}x${translation.bitmapHeight}"
+    } else {
+        null
+    }
 
     TranslationOverlay(
-        bubbles = translation.bubbles,
+        bubbles = scaledBubbles,
         bitmapWidth = bitmapWidth,
         bitmapHeight = bitmapHeight,
         // The model's boxes are always exact now: every layout option that only
@@ -52,6 +67,13 @@ fun ReaderTranslationOverlay(
         outlineWidth = settings.outlineWidth,
         fitMode = fitMode,
         isManipulationEnabled = settings.isManipulationMode,
+        debugMode = settings.debugMode,
+        debugHeader = debugHeader,
+        onDebugSnapshot = if (settings.debugMode) {
+            { snapshot -> state.layoutDebugSnapshots[pageIndex] = snapshot }
+        } else {
+            null
+        },
         onBubbleUpdated = { bubble -> state.updateBubble(pageIndex, bubble) },
         modifier = modifier,
     )

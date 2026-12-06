@@ -419,10 +419,9 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
         }
         // The failure reason is the API reply itself, so quota, safety and
         // model errors are shown verbatim while the user keeps reading.
-        TranslationErrorBanner(
-            status = translatorState.status(currentPage),
-            dismissed = translatorState.isErrorDismissed(currentPage),
-            onDismiss = { translatorState.dismissError(currentPage) },
+        CurrentPageTranslationErrorBanner(
+            translatorState = translatorState,
+            currentPage = currentPage,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -473,6 +472,7 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
             maxBatchSize = preloadLimit,
             status = translatorState.status(currentPage),
             translation = translatorState.translations[currentPage],
+            layoutDebug = translatorState.layoutDebugSnapshots[currentPage],
             retranslateProgress = translatorState.retranslateProgress,
             onTranslateCurrent = { manualTranslateRequest++ },
             onRetranslateNext = { count ->
@@ -490,6 +490,20 @@ fun ReaderScreen(pageLoader: PageLoader, info: BaseGalleryInfo?) {
             },
         )
     }
+}
+
+@Composable
+private fun CurrentPageTranslationErrorBanner(
+    translatorState: ReaderTranslationState,
+    currentPage: Int,
+    modifier: Modifier = Modifier,
+) {
+    TranslationErrorBanner(
+        status = translatorState.status(currentPage),
+        dismissed = translatorState.isErrorDismissed(currentPage),
+        onDismiss = { translatorState.dismissError(currentPage) },
+        modifier = modifier,
+    )
 }
 
 context(_: Context, _: DialogState, nav: DestinationsNavigator)

@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.translator.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +25,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -31,7 +35,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.Hyphens
@@ -41,8 +47,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hippo.ehviewer.translator.BubbleLayoutDebugInfo
+import com.hippo.ehviewer.translator.PageLayoutDebugSnapshot
 import com.hippo.ehviewer.translator.TranslatedBubble
 import com.hippo.ehviewer.translator.TranslatorSettings
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -59,6 +68,23 @@ enum class OverlayFitMode {
 
 /** Smallest lettering size used when a long translation has to be shrunk to fit. */
 private const val MIN_FIT_FONT_SP = 5f
+
+private val REGEX_NEWLINES = Regex("[\\r\\n]+")
+private val REGEX_OPEN_PUNCT = Regex("([¿¡])\\s+")
+private val REGEX_CLOSE_PUNCT = Regex("\\s+([!?,.:;])")
+private val REGEX_WHITESPACE = Regex("\\s+")
+
+private fun formatDisplayText(text: String, uppercase: Boolean): String {
+    val rawText = if (uppercase) text.uppercase() else text
+    return rawText
+        .replace("\\n", " ")
+        .replace("\\r", " ")
+        .replace(REGEX_NEWLINES, " ")
+        .replace(REGEX_OPEN_PUNCT, "$1")
+        .replace(REGEX_CLOSE_PUNCT, "$1")
+        .replace(REGEX_WHITESPACE, " ")
+        .trim()
+}
 
 @Composable
 fun TranslationOverlay(
@@ -97,6 +123,9 @@ fun TranslationOverlay(
     outlineWidth: Float = 3f,
     fitMode: OverlayFitMode = OverlayFitMode.INSIDE,
     isManipulationEnabled: Boolean = false,
+    debugMode: Boolean = false,
+    debugHeader: String? = null,
+    onDebugSnapshot: ((PageLayoutDebugSnapshot) -> Unit)? = null,
     onBubbleUpdated: (TranslatedBubble) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -107,7 +136,7 @@ fun TranslationOverlay(
     }
     if (visibleBubbles.isEmpty()) return
 
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -216,21 +245,8 @@ fun TranslationOverlay(
                 val bubbleHPaddingPx = if (exact && !fillMode) 0f else hPaddingPx
                 val bubbleVPaddingPx = if (exact && !fillMode) 0f else vPaddingPx
 
-                val rawText = if (uppercaseScanlation) {
-                    bubble.translatedText.uppercase()
-                } else {
-                    bubble.translatedText
-                }
-                val displayText = rawText
-                    .replace("\\n", " ")
-                    .replace("\\r", " ")
-                    .replace(Regex("[\\r\\n]+"), " ")
-                    .replace(Regex("([¿¡])\\s+"), "$1")
-                    .replace(Regex("\\s+([!?,.:;])"), "$1")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-
-                val words = displayText.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val displayText = formatDisplayText(bubble.translatedText, uppercaseScanlation)
+                val words = displayText.split(' ').filter { it.isNotBlank() }
 
                 val isVertical = bubble.isVertical ?: when (bubbleOrientation) {
                     TranslatorSettings.ORIENTATION_VERTICAL -> true
@@ -294,15 +310,7 @@ fun TranslationOverlay(
                     )
                     var widest = 0f
                     for (line in 0 until layout.lineCount) {
-                        val start = layout.getLineStart(line)
-                        val end = layout.getLineEnd(line, visibleEnd = true)
-                        if (end <= start) continue
-                        val lineText = displayText.substring(start, end).trimEnd()
-                        if (lineText.isEmpty()) continue
-                        val lineWidth = textMeasurer.measure(
-                            text = AnnotatedString(lineText),
-                            style = style,
-                        ).size.width.toFloat()
+                        val lineWidth = layout.getLineRight(line) - layout.getLineLeft(line)
                         if (lineWidth > widest) widest = lineWidth
                     }
                     return widest
@@ -310,11 +318,17 @@ fun TranslationOverlay(
 
                 // Never let one long word force the balloon wider than the page.
                 var maxWordWidthPx = measureWordWidth(finalFontSizeSp)
-                // A sound word is short: its box grows to hold it instead of
-                // shrinking the standard size.
-                while (!bubble.isSfx && finalFontSizeSp > effectiveMinFontSp && maxWordWidthPx + bubbleHPaddingPx + ovalCurveMarginPx > containerWidthPx * 0.85f) {
-                    finalFontSizeSp = (finalFontSizeSp - 0.5f).coerceAtLeast(effectiveMinFontSp)
+                val allowedWordWidthPx = (containerWidthPx * 0.85f - bubbleHPaddingPx - ovalCurveMarginPx).coerceAtLeast(1f)
+                if (!bubble.isSfx && finalFontSizeSp > effectiveMinFontSp && maxWordWidthPx > allowedWordWidthPx) {
+                    val estimated = (finalFontSizeSp * (allowedWordWidthPx / maxWordWidthPx))
+                        .coerceIn(effectiveMinFontSp, finalFontSizeSp)
+                    finalFontSizeSp = estimated
                     maxWordWidthPx = measureWordWidth(finalFontSizeSp)
+                    var guard = 0
+                    while (guard++ < 6 && finalFontSizeSp > effectiveMinFontSp && maxWordWidthPx > allowedWordWidthPx) {
+                        finalFontSizeSp = (finalFontSizeSp - 0.5f).coerceAtLeast(effectiveMinFontSp)
+                        maxWordWidthPx = measureWordWidth(finalFontSizeSp)
+                    }
                 }
 
                 val minRequiredWidthPx = maxWordWidthPx + bubbleHPaddingPx + if (exact) 0f else ovalCurveMarginPx
@@ -363,29 +377,36 @@ fun TranslationOverlay(
                     // simply cut it. Widen the box first, keeping it centred on
                     // the measured text, and only then reduce the letters.
                     var guard = 0
-                    while (guard++ < 24 && measuredTextHeightPx > heightLimitPx && baseWidthPx < maxWidthPx) {
-                        baseWidthPx = (baseWidthPx * 1.20f).coerceAtMost(maxWidthPx)
+                    while (guard++ < 16 && measuredTextHeightPx > heightLimitPx && baseWidthPx < maxWidthPx) {
+                        baseWidthPx = (baseWidthPx * 1.25f).coerceAtMost(maxWidthPx)
                         contentWidthPx = (baseWidthPx - bubbleHPaddingPx).coerceAtLeast(1f)
                         measuredTextHeightPx = measureTextHeight(finalFontSizeSp, contentWidthPx) + bubbleVPaddingPx
                     }
-                    while (guard++ < 200 &&
-                        measuredTextHeightPx > heightLimitPx &&
-                        finalFontSizeSp > MIN_FIT_FONT_SP
-                    ) {
-                        finalFontSizeSp = (finalFontSizeSp - 0.25f).coerceAtLeast(MIN_FIT_FONT_SP)
+                    if (measuredTextHeightPx > heightLimitPx && finalFontSizeSp > MIN_FIT_FONT_SP) {
+                        var lo = MIN_FIT_FONT_SP
+                        var hi = finalFontSizeSp
+                        repeat(7) {
+                            val mid = (lo + hi) / 2f
+                            val h = measureTextHeight(mid, contentWidthPx) + bubbleVPaddingPx
+                            if (h <= heightLimitPx) lo = mid else hi = mid
+                        }
+                        finalFontSizeSp = lo
                         measuredTextHeightPx = measureTextHeight(finalFontSizeSp, contentWidthPx) + bubbleVPaddingPx
                     }
                 }
 
                 // Only shrink, and only when the text would otherwise be cut:
                 // the standard size is the ceiling for every balloon.
-                if (fitTextInsideBubble && customSizeSp == null && !bubble.isSfx && !exact) {
-                    var guard = 0
-                    while (guard < 80 && finalFontSizeSp > effectiveMinFontSp && measuredTextHeightPx > coverHeightPx) {
-                        finalFontSizeSp = (finalFontSizeSp - 0.25f).coerceAtLeast(effectiveMinFontSp)
-                        measuredTextHeightPx = measureTextHeight(finalFontSizeSp, contentWidthPx) + bubbleVPaddingPx
-                        guard++
+                if (fitTextInsideBubble && customSizeSp == null && !bubble.isSfx && !exact && measuredTextHeightPx > coverHeightPx && finalFontSizeSp > effectiveMinFontSp) {
+                    var lo = effectiveMinFontSp
+                    var hi = finalFontSizeSp
+                    repeat(7) {
+                        val mid = (lo + hi) / 2f
+                        val h = measureTextHeight(mid, contentWidthPx) + bubbleVPaddingPx
+                        if (h <= coverHeightPx) lo = mid else hi = mid
                     }
+                    finalFontSizeSp = lo
+                    measuredTextHeightPx = measureTextHeight(finalFontSizeSp, contentWidthPx) + bubbleVPaddingPx
                 }
 
                 val actualHeightPx = if (exact) {
@@ -423,6 +444,7 @@ fun TranslationOverlay(
 
                 BubbleLayoutItem(
                     id = bubble.id,
+                    displayText = displayText,
                     left = initialLeft,
                     top = initialTop,
                     originLeft = initialLeft,
@@ -467,6 +489,7 @@ fun TranslationOverlay(
                 DynamicBubbleView(
                     bubble = bubble,
                     layout = layout,
+                    textMeasurer = textMeasurer,
                     containerWidthPx = containerWidthPx,
                     containerHeightPx = containerHeightPx,
                     bubbleOpacity = bubbleOpacity,
@@ -475,11 +498,154 @@ fun TranslationOverlay(
                     bubbleStyle = bubbleStyle,
                     bubblePadding = bubblePadding,
                     exactPlacement = exactPlacement,
-                    uppercaseScanlation = uppercaseScanlation,
                     borderThickness = borderThickness,
                     outlineWidth = outlineWidth,
                     isManipulationEnabled = isManipulationEnabled,
                     onBubbleUpdated = onBubbleUpdated,
+                )
+            }
+        }
+
+        if (debugMode) {
+            val debugEntries = remember(visibleBubbles, bubbleLayouts, offsetX, offsetY, scaleX, scaleY) {
+                visibleBubbles.mapNotNull { bubble ->
+                    val layout = bubbleLayouts[bubble.id] ?: return@mapNotNull null
+                    val rawL = offsetX + bubble.boundingBox.left * scaleX
+                    val rawT = offsetY + bubble.boundingBox.top * scaleY
+                    val rawW = bubble.boundingBox.width() * scaleX
+                    val rawH = bubble.boundingBox.height() * scaleY
+                    val rawCx = rawL + rawW / 2f
+                    val rawCy = rawT + rawH / 2f
+                    BubbleLayoutDebugInfo(
+                        id = bubble.id,
+                        rawScreenLeft = rawL,
+                        rawScreenTop = rawT,
+                        rawScreenWidth = rawW,
+                        rawScreenHeight = rawH,
+                        finalScreenLeft = layout.left,
+                        finalScreenTop = layout.top,
+                        finalScreenWidth = layout.baseWidthPx,
+                        finalScreenHeight = layout.baseHeightPx,
+                        shiftDx = layout.centerX - rawCx,
+                        shiftDy = layout.centerY - rawCy,
+                        fontSizeSp = layout.fontSizeSp,
+                    )
+                }
+            }
+            if (onDebugSnapshot != null) {
+                val snapshot = remember(
+                    debugEntries,
+                    bitmapWidth,
+                    bitmapHeight,
+                    containerWidthPx,
+                    containerHeightPx,
+                    fitMode,
+                    displayedWidth,
+                    displayedHeight,
+                    offsetX,
+                    offsetY,
+                    scaleX,
+                    scaleY,
+                ) {
+                    PageLayoutDebugSnapshot(
+                        renderedBitmapWidth = bitmapWidth,
+                        renderedBitmapHeight = bitmapHeight,
+                        containerWidth = containerWidthPx,
+                        containerHeight = containerHeightPx,
+                        fitMode = fitMode.name,
+                        displayedWidth = displayedWidth,
+                        displayedHeight = displayedHeight,
+                        offsetX = offsetX,
+                        offsetY = offsetY,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        bubbles = debugEntries,
+                    )
+                }
+                SideEffect {
+                    onDebugSnapshot(snapshot)
+                }
+            }
+
+            val redStrokePx = with(density) { 2.dp.toPx() }
+            val cyanStrokePx = with(density) { 1.5.dp.toPx() }
+            val yellowStrokePx = with(density) { 1.5.dp.toPx() }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                for (entry in debugEntries) {
+                    // Red: raw AI / OCR bounding box mapped directly to image coordinates
+                    drawRect(
+                        color = Color(0xFFE53935),
+                        topLeft = Offset(entry.rawScreenLeft, entry.rawScreenTop),
+                        size = Size(entry.rawScreenWidth.coerceAtLeast(1f), entry.rawScreenHeight.coerceAtLeast(1f)),
+                        style = Stroke(width = redStrokePx),
+                    )
+                    // Cyan: final rendered box after padding, sizing, and collision solver
+                    drawRect(
+                        color = Color(0xFF00E5FF),
+                        topLeft = Offset(entry.finalScreenLeft, entry.finalScreenTop),
+                        size = Size(entry.finalScreenWidth.coerceAtLeast(1f), entry.finalScreenHeight.coerceAtLeast(1f)),
+                        style = Stroke(width = cyanStrokePx),
+                    )
+                    // Yellow connector when the program shifted the bubble
+                    if (hypot(entry.shiftDx.toDouble(), entry.shiftDy.toDouble()) > 2.0) {
+                        drawLine(
+                            color = Color(0xFFFFEA00),
+                            start = Offset(
+                                entry.rawScreenLeft + entry.rawScreenWidth / 2f,
+                                entry.rawScreenTop + entry.rawScreenHeight / 2f,
+                            ),
+                            end = Offset(
+                                entry.finalScreenLeft + entry.finalScreenWidth / 2f,
+                                entry.finalScreenTop + entry.finalScreenHeight / 2f,
+                            ),
+                            strokeWidth = yellowStrokePx,
+                        )
+                    }
+                }
+            }
+
+            for (entry in debugEntries) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                entry.rawScreenLeft.roundToInt().coerceAtLeast(0),
+                                (entry.rawScreenTop - 16f).roundToInt().coerceAtLeast(0),
+                            )
+                        }
+                        .background(Color(0xCCE53935), RoundedCornerShape(3.dp))
+                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "#${entry.id}",
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            val shiftedCount = remember(debugEntries) {
+                debugEntries.count { hypot(it.shiftDx.toDouble(), it.shiftDy.toDouble()) > 2.0 }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = buildString {
+                        if (!debugHeader.isNullOrBlank()) appendLine(debugHeader)
+                        append("Img:${bitmapWidth}x${bitmapHeight} | Bubbles:${debugEntries.size} | Shifted:$shiftedCount")
+                        append("\nRED=AI/OCR raw | CYAN=App final | YEL=Shift")
+                    },
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontFamily = FontFamily.Monospace,
                 )
             }
         }
@@ -490,6 +656,7 @@ fun TranslationOverlay(
 private fun DynamicBubbleView(
     bubble: TranslatedBubble,
     layout: BubbleLayoutItem,
+    textMeasurer: TextMeasurer,
     containerWidthPx: Float,
     containerHeightPx: Float,
     bubbleOpacity: Float,
@@ -498,14 +665,12 @@ private fun DynamicBubbleView(
     bubbleStyle: String,
     bubblePadding: String,
     exactPlacement: Boolean,
-    uppercaseScanlation: Boolean,
     borderThickness: Float,
     outlineWidth: Float,
     isManipulationEnabled: Boolean,
     onBubbleUpdated: (TranslatedBubble) -> Unit,
 ) {
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
     val currentBubble by rememberUpdatedState(bubble)
     val currentOnBubbleUpdated by rememberUpdatedState(onBubbleUpdated)
 
@@ -521,19 +686,7 @@ private fun DynamicBubbleView(
         liveHeightScale = bubble.heightScale
     }
 
-    val rawText = if (uppercaseScanlation) {
-        bubble.translatedText.uppercase()
-    } else {
-        bubble.translatedText
-    }
-    val displayText = rawText
-        .replace("\\n", " ")
-        .replace("\\r", " ")
-        .replace(Regex("[\\r\\n]+"), " ")
-        .replace(Regex("([¿¡])\\s+"), "$1")
-        .replace(Regex("\\s+([!?,.:;])"), "$1")
-        .replace(Regex("\\s+"), " ")
-        .trim()
+    val displayText = layout.displayText
 
     val exact = exactPlacement && bubble.exactBox
     var measuredHeightPx by remember(displayText, liveWidthScale, layout.fontSizeSp, dynamicBubbleSize) {
@@ -764,6 +917,7 @@ private fun DynamicBubbleView(
 
 private class BubbleLayoutItem(
     val id: Int,
+    val displayText: String,
     var left: Float,
     var top: Float,
     val originLeft: Float,

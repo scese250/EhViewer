@@ -174,6 +174,7 @@ class TranslatorSettings(context: Context) {
      * cached translation (nothing is translated again) but hides them.
      */
     var showSfx by mutableStateOf(prefs.getBoolean("show_sfx", true))
+    var debugMode by mutableStateOf(prefs.getBoolean("debug_mode", false))
     var bubbleShape by mutableStateOf(
         prefs.getString("bubble_shape", SHAPE_OVAL) ?: SHAPE_OVAL,
     )
@@ -303,6 +304,7 @@ class TranslatorSettings(context: Context) {
 
         bubbleOrientation = prefs.getString("bubble_orientation", ORIENTATION_VERTICAL) ?: ORIENTATION_VERTICAL
         showSfx = prefs.getBoolean("show_sfx", true)
+        debugMode = prefs.getBoolean("debug_mode", false)
         bubbleShape = prefs.getString("bubble_shape", SHAPE_OVAL) ?: SHAPE_OVAL
         bubbleStyle = prefs.getString("bubble_style", STYLE_FILL) ?: STYLE_FILL
         outlineWidth = prefs.getFloat("outline_width", 3.0f)
@@ -372,6 +374,7 @@ class TranslatorSettings(context: Context) {
             .putFloat("global_bubble_scale", globalBubbleScale)
             .putFloat("bubble_opacity", bubbleOpacity)
             .putBoolean("show_sfx", showSfx)
+            .putBoolean("debug_mode", debugMode)
             .putBoolean("auto_translate", autoTranslate)
             .putInt("batch_size", batchSize)
             .putBoolean("single_api_batch", singleApiBatch)

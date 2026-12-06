@@ -127,6 +127,7 @@ object PageTranslator {
         }
 
         var bubbles: List<TranslatedBubble> = emptyList()
+        var finalVisionResult: VisionResult? = null
         var engineUsed = if (othersAiUseAsMain) "Others AI ($effectiveOthersModel)" else "Gemini"
         var ocrTimeMs = 0L
 
@@ -157,6 +158,7 @@ object PageTranslator {
                 return VisionResult(emptyList())
             }
             var translatedTexts: List<String>? = null
+            var ocrRawReply = ""
             var textEngine = if (textWithOthersAiFirst) "Others AI Text ($effectiveOthersModel)" else "Gemini Text"
 
             if (textWithOthersAiFirst) {
@@ -174,6 +176,7 @@ object PageTranslator {
                         thinkingLevel = othersAiThinkingLevel,
                         singleApiBatch = singleApiBatch,
                         batchSize = batchSize,
+                        onRawResponse = { ocrRawReply = it },
                     )
                     if (ocrUseOthersAiForRejectedText && canUseGemini &&
                         othersTexts.isNotEmpty() && othersTexts.all { isReject(it) }
@@ -190,6 +193,7 @@ object PageTranslator {
                             thinkingLevel = thinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            onRawResponse = { ocrRawReply = it },
                         )
                         textEngine = "Gemini Text"
                     } else {
@@ -209,6 +213,7 @@ object PageTranslator {
                             thinkingLevel = thinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            onRawResponse = { ocrRawReply = it },
                         )
                         textEngine = "Gemini Text"
                     } else {
@@ -229,6 +234,7 @@ object PageTranslator {
                         thinkingLevel = thinkingLevel,
                         singleApiBatch = singleApiBatch,
                         batchSize = batchSize,
+                        onRawResponse = { ocrRawReply = it },
                     )
                     if (ocrUseOthersAiForRejectedText && canUseOthersAi &&
                         geminiTexts.isNotEmpty() && geminiTexts.all { isReject(it) }
@@ -246,6 +252,7 @@ object PageTranslator {
                             thinkingLevel = othersAiThinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            onRawResponse = { ocrRawReply = it },
                         )
                         textEngine = "Others AI Text ($effectiveOthersModel)"
                     } else {
@@ -266,6 +273,7 @@ object PageTranslator {
                             thinkingLevel = othersAiThinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            onRawResponse = { ocrRawReply = it },
                         )
                         textEngine = "Others AI Text ($effectiveOthersModel)"
                     } else {
@@ -292,10 +300,17 @@ object PageTranslator {
                     translatedText = cleanMangaText(trans),
                     boundingBox = clipped,
                     exactBox = true,
+                    rawBox = "ocr:[${block.boundingBox.left},${block.boundingBox.top},${block.boundingBox.right},${block.boundingBox.bottom}]",
                 )
             }
             engineUsed = "Google OCR + $textEngine"
-            return VisionResult(bubblesList)
+            return VisionResult(
+                bubbles = bubblesList,
+                rawResponse = "OCR payload:\n${buildOcrPayloadJson(ocrBlocks)}\n\nModel reply:\n$ocrRawReply",
+                coordScaleInfo = "ocr-rect",
+                sentWidth = bitmap.width,
+                sentHeight = bitmap.height,
+            )
         }
 
         val transTime = measureTimeMillis {
@@ -438,6 +453,7 @@ object PageTranslator {
                 fallbackResult
             }
             bubbles = result.bubbles
+            finalVisionResult = result
         }
 
         PageTranslation(
@@ -451,6 +467,10 @@ object PageTranslator {
             bitmapHeight = bitmap.height,
             modelNumber = resolvedModelNumber,
             fallbackType = fallbackType,
+            rawModelResponse = finalVisionResult?.rawResponse,
+            coordScaleInfo = finalVisionResult?.coordScaleInfo,
+            sentWidth = finalVisionResult?.sentWidth ?: bitmap.width,
+            sentHeight = finalVisionResult?.sentHeight ?: bitmap.height,
         )
     }
 
@@ -655,6 +675,10 @@ object PageTranslator {
 
     private class VisionResult(
         val bubbles: List<TranslatedBubble>,
+        val rawResponse: String? = null,
+        val coordScaleInfo: String? = null,
+        val sentWidth: Int = 0,
+        val sentHeight: Int = 0,
     )
 
     private class VisionEntry(
@@ -663,6 +687,7 @@ object PageTranslator {
         val rect: Rect?,
         val isSfx: Boolean = false,
         val fromExtra: Boolean = false,
+        val rawBox: String? = null,
     )
 
     private data class EncodedVisionImage(
@@ -671,7 +696,13 @@ object PageTranslator {
         val sentHeight: Int,
     )
 
-    private data class RawBox(val y1: Float, val x1: Float, val y2: Float, val x2: Float)
+    private data class RawBox(val y1: Float, val x1: Float, val y2: Float, val x2: Float) {
+        fun format(): String = if (maxOf(y1, x1, y2, x2) <= 1.05f) {
+            "[%.3f,%.3f,%.3f,%.3f]".format(y1, x1, y2, x2)
+        } else {
+            "[${y1.roundToInt()},${x1.roundToInt()},${y2.roundToInt()},${x2.roundToInt()}]"
+        }
+    }
 
     /** One complete `{…}` of a model answer, with where it sits in the reply. */
     private class ReplyEntry(val start: Int, val end: Int, val value: JSONObject)
@@ -891,6 +922,7 @@ object PageTranslator {
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
         batchSize: Int = 3,
+        onRawResponse: (String) -> Unit = {},
     ): List<String> = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
             val textsJson = buildOcrPayloadJson(blocks)
@@ -961,6 +993,7 @@ object PageTranslator {
                 singleApiBatch = singleApiBatch,
             )
             val raw = candidateText(responseJson)
+            onRawResponse(raw)
             parseOcrTranslations(raw, blocks.size)
         }
     }
@@ -978,6 +1011,7 @@ object PageTranslator {
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
         batchSize: Int = 3,
+        onRawResponse: (String) -> Unit = {},
     ): List<String> = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
             val endpoint = resolveOpenAiEndpoint(baseUrl)
@@ -1033,6 +1067,7 @@ object PageTranslator {
                 singleApiBatch = singleApiBatch,
             )
             val content = extractOpenAiContent(responseJson)
+            onRawResponse(content)
             parseOcrTranslations(content, blocks.size)
         }
     }
@@ -1118,6 +1153,11 @@ object PageTranslator {
             sentWidth = sentWidth,
             sentHeight = sentHeight,
         )
+        val coordScaleLabel = when {
+            coordScaleX <= 1.05f && coordScaleY <= 1.05f -> "0..1"
+            coordScaleX == 1000f && coordScaleY == 1000f -> "0..1000"
+            else -> "pixels (${coordScaleX.roundToInt()}x${coordScaleY.roundToInt()})"
+        }
 
         val extras = root.optJSONArray("extra") ?: root.optJSONArray("extras") ?: JSONArray()
         val bubbleArray = findVisionArray(root)
@@ -1135,12 +1175,14 @@ object PageTranslator {
                 entries += VisionEntry(null, "", null)
                 continue
             }
+            val rawBox = rawBoxesByIndex[i]
             entries += VisionEntry(
                 source = readSource(item),
                 translated = translated,
-                rect = rawBoxesByIndex[i]?.toPixelRect(coordScaleX, coordScaleY, width, height)
+                rect = rawBox?.toPixelRect(coordScaleX, coordScaleY, width, height)
                     ?: readNormalizedRect(item, width, height),
                 isSfx = readSfx(item) && translated.trim().length <= MAX_SFX_LENGTH,
+                rawBox = rawBox?.format(),
             )
         }
 
@@ -1150,7 +1192,8 @@ object PageTranslator {
             val item = extras.optJSONObject(i) ?: continue
             val translated = readText(item)
             if (translated.isBlank() || isReject(translated)) continue
-            val rect = rawBoxesByIndex[-(i + 1)]?.toPixelRect(coordScaleX, coordScaleY, width, height)
+            val rawBox = rawBoxesByIndex[-(i + 1)]
+            val rect = rawBox?.toPixelRect(coordScaleX, coordScaleY, width, height)
                 ?: readNormalizedRect(item, width, height)
                 ?: continue
             entries += VisionEntry(
@@ -1159,6 +1202,7 @@ object PageTranslator {
                 rect = rect,
                 isSfx = readSfx(item) && translated.trim().length <= MAX_SFX_LENGTH,
                 fromExtra = true,
+                rawBox = rawBox?.format(),
             )
             extraCount++
         }
@@ -1192,6 +1236,7 @@ object PageTranslator {
                 // The model measures the balloon interior itself, so the box is
                 // used as-is and the text is centred inside it.
                 exactBox = true,
+                rawBox = entry.rawBox,
             )
         }
 
@@ -1200,10 +1245,22 @@ object PageTranslator {
             // answer for a page with no readable dialogue. It is never cached, and
             // the reader asks again a couple of times before accepting it, so a
             // page the lite model skipped is not left blank.
-            return VisionResult(emptyList())
+            return VisionResult(
+                bubbles = emptyList(),
+                rawResponse = raw,
+                coordScaleInfo = coordScaleLabel,
+                sentWidth = sentWidth,
+                sentHeight = sentHeight,
+            )
         }
 
-        return VisionResult(bubbles = bubbles)
+        return VisionResult(
+            bubbles = bubbles,
+            rawResponse = raw,
+            coordScaleInfo = coordScaleLabel,
+            sentWidth = sentWidth,
+            sentHeight = sentHeight,
+        )
     }
 
     /** True when both rectangles cover most of the same area. */

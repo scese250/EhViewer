@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hippo.ehviewer.translator.OcrManager
+import com.hippo.ehviewer.translator.PageLayoutDebugSnapshot
 import com.hippo.ehviewer.translator.PageTranslation
 import com.hippo.ehviewer.translator.PageTranslator
 import com.hippo.ehviewer.translator.RetranslateProgress
@@ -97,6 +98,7 @@ private const val SECTION_STYLE = "style"
 private const val SECTION_FIT = "fit"
 private const val SECTION_PRELOAD = "preload"
 private const val SECTION_CACHE = "cache"
+private const val SECTION_DEBUG = "debug"
 
 /**
  * Compact translator dialog: the log and the two translate actions are always
@@ -109,6 +111,7 @@ fun TranslatorSettingsDialog(
     maxBatchSize: Int,
     status: TranslationStatus,
     translation: PageTranslation?,
+    layoutDebug: PageLayoutDebugSnapshot? = null,
     retranslateProgress: RetranslateProgress?,
     onTranslateCurrent: () -> Unit,
     onRetranslateNext: (Int) -> Unit,
@@ -296,6 +299,9 @@ fun TranslatorSettingsDialog(
                         confirmClearCache = false
                         // Re-read the size every time the group is opened.
                         cacheStamp++
+                    }
+                    CategoryChip("Debug", openSection == SECTION_DEBUG) {
+                        openSection = nextSection(openSection, SECTION_DEBUG)
                     }
                 }
 
@@ -1584,6 +1590,62 @@ fun TranslatorSettingsDialog(
                         }
                     }
                 }
+
+                AnimatedVisibility(visible = openSection == SECTION_DEBUG) {
+                    var copiedDebug by remember { mutableStateOf(false) }
+                    Column {
+                        SectionTitle("Placement debugger")
+
+                        SettingSwitch(
+                            title = "Visual debug overlay",
+                            subtitle = "Red = raw AI/OCR box, Cyan = final rendered box, Yellow line = shift applied by app",
+                            checked = settings.debugMode,
+                            onCheckedChange = { settings.debugMode = it },
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (translation == null) {
+                            Text(
+                                text = "No translation on this page yet. Translate the page to inspect boxes and raw AI output.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            val debugReport = remember(translation, layoutDebug, settings.bubbleStyle, settings.preventCollisions) {
+                                buildDebugReport(translation, layoutDebug, settings)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    with(context) { addTextToClipboard(debugReport) }
+                                    copiedDebug = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (copiedDebug) "Copied debug report" else "Copy debug report")
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = debugReport,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 13.sp,
+                                    modifier = Modifier
+                                        .padding(8.dp)
+                                        .height(220.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1934,4 +1996,52 @@ private fun SettingSlider(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+private fun buildDebugReport(
+    translation: PageTranslation,
+    layoutDebug: PageLayoutDebugSnapshot?,
+    settings: TranslatorSettings,
+): String = buildString {
+    appendLine("=== TRANSLATION DEBUG REPORT ===")
+    appendLine("pageIndex: ${translation.pageIndex}")
+    appendLine("engine: ${translation.engineName} (fallback=${translation.fallbackType ?: "none"})")
+    appendLine("coordScale: ${translation.coordScaleInfo ?: "unknown/cached"}")
+    appendLine("translationBitmap: ${translation.bitmapWidth}x${translation.bitmapHeight} (sent=${translation.sentWidth}x${translation.sentHeight})")
+    appendLine("timingMs: total=${translation.totalDurationMs} ocr=${translation.ocrDurationMs} translate=${translation.translateDurationMs}")
+    appendLine("settings: style=${settings.bubbleStyle} orient=${settings.bubbleOrientation} fontSp=${settings.standardFontSizeSp} preventCollisions=${settings.preventCollisions} maxShift=${settings.maxCollisionShiftRatio}")
+    if (layoutDebug != null) {
+        appendLine("renderedBitmap: ${layoutDebug.renderedBitmapWidth}x${layoutDebug.renderedBitmapHeight}")
+        appendLine("container: ${layoutDebug.containerWidth.toInt()}x${layoutDebug.containerHeight.toInt()} fitMode=${layoutDebug.fitMode}")
+        appendLine(
+            "displayedRect: offset=(${layoutDebug.offsetX.toInt()},${layoutDebug.offsetY.toInt()}) " +
+                "size=${layoutDebug.displayedWidth.toInt()}x${layoutDebug.displayedHeight.toInt()} " +
+                "scale=(${"%.3f".format(Locale.US, layoutDebug.scaleX)},${"%.3f".format(Locale.US, layoutDebug.scaleY)})",
+        )
+    } else {
+        appendLine("layoutDebug: not captured yet (enable Visual debug overlay and view page)")
+    }
+    appendLine()
+    appendLine("--- BUBBLES (${translation.bubbles.size}) ---")
+    val layoutById = layoutDebug?.bubbles?.associateBy { it.id }.orEmpty()
+    for (b in translation.bubbles) {
+        val ld = layoutById[b.id]
+        append("#${b.id} ")
+        append("rawBox=${b.rawBox ?: "n/a"} ")
+        append("rect=(${b.boundingBox.left},${b.boundingBox.top},${b.boundingBox.right},${b.boundingBox.bottom}) ")
+        append("sfx=${b.isSfx} exact=${b.exactBox}")
+        if (ld != null) {
+            append(
+                " | rawScreen=(${ld.rawScreenLeft.toInt()},${ld.rawScreenTop.toInt()},${ld.rawScreenWidth.toInt()}x${ld.rawScreenHeight.toInt()}) " +
+                    "finalScreen=(${ld.finalScreenLeft.toInt()},${ld.finalScreenTop.toInt()},${ld.finalScreenWidth.toInt()}x${ld.finalScreenHeight.toInt()}) " +
+                    "shift=(${ld.shiftDx.toInt()},${ld.shiftDy.toInt()}) fontSp=${"%.1f".format(Locale.US, ld.fontSizeSp)}",
+            )
+        }
+        appendLine()
+        appendLine("  orig: ${b.originalText}")
+        appendLine("  trans: ${b.translatedText}")
+    }
+    appendLine()
+    appendLine("--- RAW MODEL RESPONSE ---")
+    appendLine(translation.rawModelResponse ?: "Cached (re-translate page to capture raw AI reply)")
 }

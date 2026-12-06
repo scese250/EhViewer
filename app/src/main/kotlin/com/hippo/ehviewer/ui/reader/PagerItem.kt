@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,7 +130,10 @@ fun PagerItem(
                 val drawable = (painter as? DrawablePainter)?.drawable
                 val grayScale by Settings.grayScale.collectAsState()
                 val invert by Settings.invertedColors.collectAsState()
-                val translation = LocalReaderTranslation.current?.translations?.get(page.index)
+                val readerTranslation = LocalReaderTranslation.current
+                val translation by remember(readerTranslation, page.index) {
+                    derivedStateOf { readerTranslation?.translations?.get(page.index) }
+                }
                 val intrinsic = image.intrinsicSize
                 val fillWidth = contentScale == ContentScale.FillWidth
                 val imageAspect = if (intrinsic.width > 0 && intrinsic.height > 0) {

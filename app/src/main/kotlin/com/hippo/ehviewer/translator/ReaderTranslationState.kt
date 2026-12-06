@@ -12,7 +12,9 @@ import com.ehviewer.core.util.logcat
 import com.hippo.ehviewer.gallery.PageLoader
 import com.hippo.ehviewer.gallery.PageStatus
 import com.hippo.ehviewer.image.Image
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CURRENT_PAGE_TIMEOUT_MS = 30_000L
@@ -84,6 +87,12 @@ class ReaderTranslationState(
     }
 
     val translations = mutableStateMapOf<Int, PageTranslation>()
+
+    /**
+     * Last layout metrics recorded by TranslationOverlay when debugMode is active.
+     * Kept out of Compose state so recording layout geometry never triggers recomposition.
+     */
+    val layoutDebugSnapshots = ConcurrentHashMap<Int, PageLayoutDebugSnapshot>()
 
     /** Non-null while the manual "redo translation" batch is running. */
     var retranslateProgress by mutableStateOf<RetranslateProgress?>(null)
@@ -151,6 +160,7 @@ class ReaderTranslationState(
         emptyAttempts.clear()
         failedRetries.clear()
         retryAt.clear()
+        layoutDebugSnapshots.clear()
         TranslationCache.removeAll(galleryKey)
     }
 
@@ -164,6 +174,7 @@ class ReaderTranslationState(
         emptyAttempts.remove(index)
         failedRetries.remove(index)
         retryAt.remove(index)
+        layoutDebugSnapshots.remove(index)
         TranslationCache.remove(galleryKey, index)
     }
 
@@ -244,7 +255,9 @@ class ReaderTranslationState(
             if (!image.pin()) return fail(index, "The image was released before translating", retryable = true)
             var softwareCopy: Bitmap? = null
             try {
-                val bitmap = prepareBitmap(image) { softwareCopy = it } ?: return fail(
+                val bitmap = withContext(Dispatchers.Default) {
+                    prepareBitmap(image) { softwareCopy = it }
+                } ?: return fail(
                     index,
                     if (image.innerImage is BitmapImage) {
                         "The image could not be prepared for the AI"
@@ -448,7 +461,7 @@ class ReaderTranslationState(
         val parallel = if (settings.singleApiBatch) maxAhead.coerceAtLeast(1) else mainKeys.size.coerceAtLeast(1)
         coroutineScope {
             launch { currentPages.collect { target.value = it } }
-            val inFlight = mutableSetOf<Int>()
+            val inFlight = ConcurrentHashMap.newKeySet<Int>()
             var lastPage = -1
             while (isActive) {
                 val current = target.value
@@ -465,7 +478,7 @@ class ReaderTranslationState(
                 while (inFlight.size < parallel) {
                     val next = nextPageToTranslate(current, maxAhead, inFlight) ?: break
                     inFlight += next
-                    launch {
+                    launch(Dispatchers.Default) {
                         try {
                             translatePage(
                                 index = next,

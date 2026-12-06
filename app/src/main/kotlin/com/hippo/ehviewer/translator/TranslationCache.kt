@@ -59,29 +59,34 @@ object TranslationCache {
 
     private data class Key(val gallery: String, val pageIndex: Int)
 
+    private val mapLock = Any()
+    private val diskLock = Any()
     private val entries = mutableMapOf<Key, PageTranslation>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var saveJob: Job? = null
+    @Volatile
     private var file: File? = null
 
     /** Reads the stored pages. Safe to call more than once. */
-    @Synchronized
     fun initialize(context: Context) {
         if (file != null) return
         val dir = File(context.filesDir, "translation-cache").apply { mkdirs() }
-        file = File(dir, FILE_NAME)
-        load()
+        val target = File(dir, FILE_NAME)
+        synchronized(mapLock) {
+            if (file != null) return
+            file = target
+        }
+        load(target)
     }
 
-    @Synchronized
     fun get(
         gallery: String,
         pageIndex: Int,
         currentBitmapWidth: Int = 0,
         currentBitmapHeight: Int = 0,
     ): PageTranslation? {
-        val cached = entries[Key(gallery, pageIndex)] ?: return null
+        val cached = synchronized(mapLock) { entries[Key(gallery, pageIndex)] } ?: return null
         if (currentBitmapWidth <= 0 || currentBitmapHeight <= 0) return cached
         val rescaled = cached.bubbles.rescaleIfNeeded(
             cachedWidth = cached.bitmapWidth,
@@ -92,50 +97,60 @@ object TranslationCache {
         return if (rescaled === cached.bubbles) cached else cached.copy(bubbles = rescaled)
     }
 
-    @Synchronized
     fun put(gallery: String, pageIndex: Int, translation: PageTranslation) {
-        entries[Key(gallery, pageIndex)] = translation
-        scheduleSave()
+        synchronized(mapLock) {
+            entries[Key(gallery, pageIndex)] = translation
+            scheduleSaveLocked()
+        }
     }
 
-    @Synchronized
     fun remove(gallery: String, pageIndex: Int) {
-        entries.remove(Key(gallery, pageIndex))
-        scheduleSave()
+        synchronized(mapLock) {
+            entries.remove(Key(gallery, pageIndex))
+            scheduleSaveLocked()
+        }
     }
 
-    @Synchronized
     fun removeAll(gallery: String) {
-        entries.keys.removeAll { it.gallery == gallery }
-        scheduleSave()
+        synchronized(mapLock) {
+            entries.keys.removeAll { it.gallery == gallery }
+            scheduleSaveLocked()
+        }
     }
 
     /** Cached pages of a gallery, used to hydrate the reader instantly. */
-    @Synchronized
-    fun snapshot(gallery: String): Map<Int, PageTranslation> = entries.entries
-        .filter { it.key.gallery == gallery }
-        .associate { it.key.pageIndex to it.value }
+    fun snapshot(gallery: String): Map<Int, PageTranslation> = synchronized(mapLock) {
+        entries.entries
+            .filter { it.key.gallery == gallery }
+            .associate { it.key.pageIndex to it.value }
+    }
 
     /**
-     * Pages stored and bytes on disk. Pending writes are flushed first so the
-     * size the dialog shows matches what a restart would find.
+     * Pages stored and bytes on disk. Non-blocking for the main thread: reports
+     * the in-memory page count and current file size without stalling on disk I/O.
      */
-    @Synchronized
     fun stats(): Stats {
-        if (saveJob?.isActive == true) saveNow()
-        return Stats(entries.size, file?.length() ?: 0L)
+        val count = synchronized(mapLock) { entries.size }
+        return Stats(count, file?.length() ?: 0L)
     }
 
     /** Deletes every stored page, for every gallery. */
-    @Synchronized
     fun clearAll() {
-        entries.clear()
-        saveJob?.cancel()
-        saveJob = null
-        file?.delete()
+        val target: File?
+        synchronized(mapLock) {
+            entries.clear()
+            saveJob?.cancel()
+            saveJob = null
+            target = file
+        }
+        scope.launch {
+            synchronized(diskLock) {
+                target?.delete()
+            }
+        }
     }
 
-    private fun scheduleSave() {
+    private fun scheduleSaveLocked() {
         if (file == null) return
         saveJob?.cancel()
         saveJob = scope.launch {
@@ -144,21 +159,27 @@ object TranslationCache {
         }
     }
 
-    @Synchronized
     private fun saveNow() {
         val target = file ?: return
-        saveJob?.cancel()
-        saveJob = null
-        runCatching {
-            target.writeText(encode())
-        }.onFailure {
-            logcat("TranslationCache", it)
+        val snapshot = synchronized(mapLock) { entries.toMap() }
+        synchronized(diskLock) {
+            runCatching {
+                val encoded = encode(snapshot)
+                val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+                tmp.writeText(encoded)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(encoded)
+                    tmp.delete()
+                }
+            }.onFailure {
+                logcat("TranslationCache", it)
+            }
         }
     }
 
-    private fun encode(): String {
+    private fun encode(snapshot: Map<Key, PageTranslation>): String {
         val array = JSONArray()
-        entries.forEach { (key, translation) ->
+        snapshot.forEach { (key, translation) ->
             array.put(
                 JSONObject().apply {
                     put("g", key.gallery)
@@ -208,19 +229,23 @@ object TranslationCache {
             .toString()
     }
 
-    private fun load() {
-        val target = file ?: return
+    private fun load(target: File) {
         if (!target.exists()) return
         runCatching {
-            val root = JSONObject(target.readText())
+            val text = synchronized(diskLock) { target.readText() }
+            val root = JSONObject(text)
             if (root.optInt("version") != VERSION) return@runCatching
             val array = root.optJSONArray("entries") ?: return@runCatching
+            val loaded = HashMap<Key, PageTranslation>(array.length())
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val gallery = item.optString("g")
                 if (gallery.isEmpty()) continue
                 val translation = decode(item) ?: continue
-                entries[Key(gallery, translation.pageIndex)] = translation
+                loaded[Key(gallery, translation.pageIndex)] = translation
+            }
+            synchronized(mapLock) {
+                entries.putAll(loaded)
             }
         }.onFailure {
             logcat("TranslationCache", it)
