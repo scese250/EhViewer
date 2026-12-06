@@ -79,6 +79,10 @@ class TranslatorSettings(context: Context) {
     var othersAiUserPrompt by mutableStateOf(
         prefs.getString("others_ai_user_prompt", "").orEmpty(),
     )
+    var othersAiRulerSystemPrompt by mutableStateOf(
+        prefs.getString("others_ai_ruler_system_prompt", null)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_RULER_SYSTEM_PROMPT,
+    )
 
     var ocrModelDownloaded by mutableStateOf(prefs.getBoolean("ocr_model_downloaded", false))
     var ocrFallbackEnabled by mutableStateOf(prefs.getBoolean("ocr_fallback_enabled", false))
@@ -164,6 +168,10 @@ class TranslatorSettings(context: Context) {
     var geminiUserPrompt by mutableStateOf(
         prefs.getString("gemini_user_prompt", "").orEmpty(),
     )
+    var geminiRulerSystemPrompt by mutableStateOf(
+        prefs.getString("gemini_ruler_system_prompt", null)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_RULER_SYSTEM_PROMPT,
+    )
 
     var bubbleOrientation by mutableStateOf(
         prefs.getString("bubble_orientation", ORIENTATION_VERTICAL) ?: ORIENTATION_VERTICAL,
@@ -175,6 +183,13 @@ class TranslatorSettings(context: Context) {
      */
     var showSfx by mutableStateOf(prefs.getBoolean("show_sfx", true))
     var debugMode by mutableStateOf(prefs.getBoolean("debug_mode", false))
+    var visionCoordinateRuler by mutableStateOf(prefs.getBoolean("vision_coordinate_ruler", false))
+
+    val activeGeminiSystemPrompt: String
+        get() = if (visionCoordinateRuler) geminiRulerSystemPrompt else geminiSystemPrompt
+
+    val activeOthersAiSystemPrompt: String
+        get() = if (visionCoordinateRuler) othersAiRulerSystemPrompt else othersAiSystemPrompt
     var bubbleShape by mutableStateOf(
         prefs.getString("bubble_shape", SHAPE_OVAL) ?: SHAPE_OVAL,
     )
@@ -267,6 +282,8 @@ class TranslatorSettings(context: Context) {
         } ?: listOf(DEFAULT_GEMINI_MODEL)
         geminiUserPrompt = prefs.getString("gemini_user_prompt", "").orEmpty()
         geminiSystemPrompt = prefs.getString("gemini_system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+        geminiRulerSystemPrompt = prefs.getString("gemini_ruler_system_prompt", DEFAULT_RULER_SYSTEM_PROMPT)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_RULER_SYSTEM_PROMPT
         geminiUseAsFallback = prefs.getBoolean("gemini_use_as_fallback", false)
 
         othersAiUseAsMain = prefs.getBoolean("others_ai_use_as_main", false)
@@ -283,6 +300,8 @@ class TranslatorSettings(context: Context) {
         } ?: emptyList()
         othersAiThinkingLevel = prefs.getString("others_ai_thinking_level", THINKING_MINIMAL) ?: THINKING_MINIMAL
         othersAiSystemPrompt = prefs.getString("others_ai_system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+        othersAiRulerSystemPrompt = prefs.getString("others_ai_ruler_system_prompt", DEFAULT_RULER_SYSTEM_PROMPT)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_RULER_SYSTEM_PROMPT
         othersAiUserPrompt = prefs.getString("others_ai_user_prompt", "").orEmpty()
 
         ocrModelDownloaded = prefs.getBoolean("ocr_model_downloaded", false)
@@ -305,6 +324,7 @@ class TranslatorSettings(context: Context) {
         bubbleOrientation = prefs.getString("bubble_orientation", ORIENTATION_VERTICAL) ?: ORIENTATION_VERTICAL
         showSfx = prefs.getBoolean("show_sfx", true)
         debugMode = prefs.getBoolean("debug_mode", false)
+        visionCoordinateRuler = prefs.getBoolean("vision_coordinate_ruler", false)
         bubbleShape = prefs.getString("bubble_shape", SHAPE_OVAL) ?: SHAPE_OVAL
         bubbleStyle = prefs.getString("bubble_style", STYLE_FILL) ?: STYLE_FILL
         outlineWidth = prefs.getFloat("outline_width", 3.0f)
@@ -338,6 +358,7 @@ class TranslatorSettings(context: Context) {
             .putString("secondary_source_langs", secondarySourceLangs)
             .putString("target_lang", targetLang)
             .putString("gemini_system_prompt", geminiSystemPrompt)
+            .putString("gemini_ruler_system_prompt", geminiRulerSystemPrompt)
             .putInt("gemini_system_prompt_version", 5)
             .putBoolean("gemini_use_as_fallback", geminiUseAsFallback)
             .putBoolean("others_ai_use_as_main", othersAiUseAsMain)
@@ -349,6 +370,7 @@ class TranslatorSettings(context: Context) {
             .putString("others_ai_models", othersAiModels.joinToString("\n"))
             .putString("others_ai_thinking_level", othersAiThinkingLevel)
             .putString("others_ai_system_prompt", othersAiSystemPrompt)
+            .putString("others_ai_ruler_system_prompt", othersAiRulerSystemPrompt)
             .putInt("others_ai_system_prompt_version", 3)
             .putString("others_ai_user_prompt", othersAiUserPrompt)
             .putBoolean("ocr_model_downloaded", ocrModelDownloaded)
@@ -375,6 +397,7 @@ class TranslatorSettings(context: Context) {
             .putFloat("bubble_opacity", bubbleOpacity)
             .putBoolean("show_sfx", showSfx)
             .putBoolean("debug_mode", debugMode)
+            .putBoolean("vision_coordinate_ruler", visionCoordinateRuler)
             .putBoolean("auto_translate", autoTranslate)
             .putInt("batch_size", batchSize)
             .putBoolean("single_api_batch", singleApiBatch)
@@ -436,6 +459,27 @@ class TranslatorSettings(context: Context) {
             |3. For "box_2d", return the tight bounding box strictly enclosing the original {lang input} text characters inside each bubble (or the text itself if there is no bubble). Exclude the bubble tail and surrounding artwork. Do not add padding or estimate a centered area.
             |4. Put sound effects (SFX) in "extra" with "kind": "sfx" and "box_2d" tightly enclosing the SFX characters.
             |5. Ignore watermarks, credits, page numbers, logos, and URLs.
+            |6. If a sentence splits across consecutive bubbles, translate it naturally across those entries while keeping 1 entry per bubble and matching each entry's "box_2d" to its corresponding "source" text.
+            |7. Never use macrons or circumflexes on Japanese terms (ā, ē, ī, ō, ū, â, ê, î, ô, û); use plain ASCII instead (ou, uu, ee; e.g., Kouhai, Shoujo, Onee-san).
+            |8. Output raw JSON only. No notes, no explanations, no markdown code fences.
+            |
+            |JSON format:
+            |{"bubbles":[{"source":"original text","box_2d":[ymin,xmin,ymax,xmax],"text":"{lang output} translation","kind":"dialogue"}],"extra":[{"source":"sfx","box_2d":[ymin,xmin,ymax,xmax],"text":"sfx translation","kind":"sfx"}]}
+        """.trimMargin()
+
+        val DEFAULT_RULER_SYSTEM_PROMPT = """
+            |You are a manga OCR and translation engine. Read all {lang input} text on this page and translate it into natural {lang output}. Never leave source text untranslated.
+            |
+            |Coordinates & Visual Ruler:
+            |- Normalized 0-1000 integer scale: [ymin, xmin, ymax, xmax] where (0, 0) is top-left and (1000, 1000) is bottom-right.
+            |- The image has a faint 0-1000 coordinate grid every 100 units, short edge ticks every 50 units, and border numbers (100-900). Use this ruler to measure exact [ymin, xmin, ymax, xmax] values for every box_2d.
+            |
+            |Rules:
+            |1. Return one entry per speech bubble or caption, ordered in manga reading order (right to left, top to bottom).
+            |2. Merge all lines inside the same bubble into one entry. Never merge separate bubbles.
+            |3. For "box_2d", align strictly with the coordinate ruler to tightly enclose the original {lang input} text characters inside each bubble (or the text itself if there is no bubble). Exclude the bubble tail and surrounding artwork.
+            |4. Put sound effects (SFX) in "extra" with "kind": "sfx" and "box_2d" tightly enclosing the SFX characters.
+            |5. Ignore the coordinate ruler numbers (100-900), watermarks, credits, page numbers, logos, and URLs. Never translate ruler labels.
             |6. If a sentence splits across consecutive bubbles, translate it naturally across those entries while keeping 1 entry per bubble and matching each entry's "box_2d" to its corresponding "source" text.
             |7. Never use macrons or circumflexes on Japanese terms (ā, ē, ī, ō, ū, â, ê, î, ô, û); use plain ASCII instead (ou, uu, ee; e.g., Kouhai, Shoujo, Onee-san).
             |8. Output raw JSON only. No notes, no explanations, no markdown code fences.

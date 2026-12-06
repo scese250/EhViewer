@@ -1,6 +1,8 @@
 package com.hippo.ehviewer.translator
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Base64
 import java.io.ByteArrayOutputStream
@@ -48,6 +50,7 @@ object PageTranslator {
     private val slotLock = Any()
     private var slotCount = 0
     private var slots = Semaphore(1)
+    private val annotationSlots = Semaphore(2)
 
     private fun slotsFor(keys: Int): Semaphore = synchronized(slotLock) {
         val wanted = keys.coerceAtLeast(1)
@@ -107,6 +110,7 @@ object PageTranslator {
         ocrUserPrompt: String = "",
         singleApiBatch: Boolean = false,
         batchSize: Int = 3,
+        useCoordinateRuler: Boolean = false,
         onPhase: (Phase) -> Unit = {},
     ): PageTranslation = withContext(Dispatchers.Default) {
         val effectiveOthersModel = othersAiModel.ifBlank { othersAiModels.firstOrNull().orEmpty() }
@@ -143,6 +147,7 @@ object PageTranslator {
             thinkingLevel = thinkingLevel,
             singleApiBatch = singleApiBatch,
             batchSize = batchSize,
+            useCoordinateRuler = useCoordinateRuler,
         )
 
         var fallbackType: String? = null
@@ -342,6 +347,7 @@ object PageTranslator {
                             thinkingLevel = othersAiThinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            useCoordinateRuler = useCoordinateRuler,
                         )
                         val num = if (othersAiModels.isNotEmpty()) {
                             val found = othersAiModels.indexOf(modelCandidate)
@@ -406,6 +412,7 @@ object PageTranslator {
                                 thinkingLevel = othersAiThinkingLevel,
                                 singleApiBatch = singleApiBatch,
                                 batchSize = batchSize,
+                                useCoordinateRuler = useCoordinateRuler,
                             )
                             engineUsed = "Others AI ($effectiveOthersModel)"
                             fallbackResult
@@ -427,6 +434,7 @@ object PageTranslator {
                             thinkingLevel = othersAiThinkingLevel,
                             singleApiBatch = singleApiBatch,
                             batchSize = batchSize,
+                            useCoordinateRuler = useCoordinateRuler,
                         )
                         engineUsed = "Others AI ($effectiveOthersModel)"
                         fallbackResult
@@ -448,6 +456,7 @@ object PageTranslator {
                     thinkingLevel = othersAiThinkingLevel,
                     singleApiBatch = singleApiBatch,
                     batchSize = batchSize,
+                    useCoordinateRuler = useCoordinateRuler,
                 )
                 engineUsed = "Others AI ($effectiveOthersModel)"
                 fallbackResult
@@ -774,6 +783,7 @@ object PageTranslator {
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
         batchSize: Int = 3,
+        useCoordinateRuler: Boolean = false,
     ): VisionResult = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         translateWithGeminiVisionOnKey(
             bitmap = bitmap,
@@ -786,6 +796,7 @@ object PageTranslator {
             model = model,
             thinkingLevel = thinkingLevel,
             singleApiBatch = singleApiBatch,
+            useCoordinateRuler = useCoordinateRuler,
         )
     }
 
@@ -804,8 +815,9 @@ object PageTranslator {
         model: String,
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
+        useCoordinateRuler: Boolean = false,
     ): VisionResult = withContext(Dispatchers.IO) {
-        val encodedImage = encodeVisionImage(bitmap)
+        val encodedImage = encodeVisionImage(bitmap, useCoordinateRuler)
         val imageBase64 = encodedImage.base64
 
         suspend fun callModel(): JSONObject {
@@ -840,7 +852,12 @@ object PageTranslator {
                         )
                     },
                 )
-                val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_SYSTEM_PROMPT }
+                val defaultPrompt = if (useCoordinateRuler) {
+                    TranslatorSettings.DEFAULT_RULER_SYSTEM_PROMPT
+                } else {
+                    TranslatorSettings.DEFAULT_SYSTEM_PROMPT
+                }
+                val effectiveSystemPrompt = systemPrompt.ifBlank { defaultPrompt }
                 put(
                     "systemInstruction",
                     systemInstruction(effectiveSystemPrompt, sourceLang, secondarySourceLangs, targetLang),
@@ -1109,18 +1126,120 @@ object PageTranslator {
         return result
     }
 
-    private fun encodeVisionImage(bitmap: Bitmap): EncodedVisionImage {
-        val base64 = ByteArrayOutputStream().use { stream ->
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, stream)) {
-                error("No se pudo comprimir la imagen")
+    private suspend fun encodeVisionImage(
+        bitmap: Bitmap,
+        useCoordinateRuler: Boolean = false,
+    ): EncodedVisionImage {
+        val base64 = if (useCoordinateRuler) {
+            annotationSlots.withPermit {
+                val annotated = try {
+                    annotateWithCoordinateRuler(bitmap)
+                } catch (_: OutOfMemoryError) {
+                    error("Not enough memory to prepare the image")
+                }
+                try {
+                    compressBitmapToBase64(annotated)
+                } finally {
+                    annotated.recycle()
+                }
             }
-            Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+        } else {
+            compressBitmapToBase64(bitmap)
         }
         return EncodedVisionImage(
             base64 = base64,
             sentWidth = bitmap.width,
             sentHeight = bitmap.height,
         )
+    }
+
+    private fun compressBitmapToBase64(bitmap: Bitmap): String = ByteArrayOutputStream().use { stream ->
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, stream)) {
+            error("No se pudo comprimir la imagen")
+        }
+        Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun annotateWithCoordinateRuler(bitmap: Bitmap): Bitmap {
+        val width = bitmap.width
+        val height = bitmap.height
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawBitmap(bitmap, 0f, 0f, null)
+        drawCoordinateRuler(canvas, width, height)
+        return output
+    }
+
+    /**
+     * Low-noise 0..1000 coordinate ruler: faint 100-unit hairlines, short 50-unit
+     * edge ticks, and compact semi-transparent border labels so vision models can
+     * anchor box_2d without cluttering speech bubbles or artwork.
+     */
+    private fun drawCoordinateRuler(canvas: Canvas, width: Int, height: Int) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val majorLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1f, w / 1200f)
+            color = 0x1F2962FF
+        }
+        for (value in 100..900 step 100) {
+            val x = w * value / 1000f
+            val y = h * value / 1000f
+            canvas.drawLine(x, 0f, x, h, majorLine)
+            canvas.drawLine(0f, y, w, y, majorLine)
+        }
+
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = max(1f, w / 900f)
+            color = 0x552962FF
+        }
+        val tickLen = max(6f, min(w, h) / 110f)
+        for (value in 50..950 step 50) {
+            val x = w * value / 1000f
+            val y = h * value / 1000f
+            canvas.drawLine(x, 0f, x, tickLen, tickPaint)
+            canvas.drawLine(x, h - tickLen, x, h, tickPaint)
+            canvas.drawLine(0f, y, tickLen, y, tickPaint)
+            canvas.drawLine(w - tickLen, y, w, y, tickPaint)
+        }
+
+        val backing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAAFFFFFF.toInt() }
+        val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDD101010.toInt()
+            textSize = max(9f, w / 95f)
+            isFakeBoldText = true
+        }
+        val pad = label.textSize * 0.2f
+        val boxHeight = label.textSize + pad * 2
+        for (value in 100..900 step 100) {
+            val text = value.toString()
+            val boxWidth = label.measureText(text) + pad * 2
+            val x = (w * value / 1000f - boxWidth / 2f).coerceIn(0f, (w - boxWidth).coerceAtLeast(0f))
+            val y = (h * value / 1000f - boxHeight / 2f).coerceIn(0f, (h - boxHeight).coerceAtLeast(0f))
+            drawRulerLabel(canvas, backing, label, text, x, 0f, boxWidth, boxHeight)
+            drawRulerLabel(canvas, backing, label, text, 0f, y, boxWidth, boxHeight)
+            if (value % 200 == 0) {
+                drawRulerLabel(canvas, backing, label, text, x, h - boxHeight, boxWidth, boxHeight)
+                drawRulerLabel(canvas, backing, label, text, w - boxWidth, y, boxWidth, boxHeight)
+            }
+        }
+    }
+
+    private fun drawRulerLabel(
+        canvas: Canvas,
+        backing: Paint,
+        labelPaint: Paint,
+        text: String,
+        left: Float,
+        top: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+    ) {
+        canvas.drawRect(left, top, left + boxWidth, top + boxHeight, backing)
+        val baseline = top + boxHeight / 2f - (labelPaint.ascent() + labelPaint.descent()) / 2f
+        canvas.drawText(text, left + (boxWidth - labelPaint.measureText(text)) / 2f, baseline, labelPaint)
     }
 
     private fun parseVisionResult(
@@ -1506,13 +1625,19 @@ object PageTranslator {
         thinkingLevel: String,
         singleApiBatch: Boolean = false,
         batchSize: Int = 3,
+        useCoordinateRuler: Boolean = false,
     ): VisionResult = slotsFor(if (singleApiBatch) batchSize else apiKeys.size).withPermit {
         withContext(Dispatchers.IO) {
-            val encodedImage = encodeVisionImage(bitmap)
+            val encodedImage = encodeVisionImage(bitmap, useCoordinateRuler)
             val imageBase64 = encodedImage.base64
 
             val endpoint = resolveOpenAiEndpoint(baseUrl)
-            val effectiveSystemPrompt = systemPrompt.ifBlank { TranslatorSettings.DEFAULT_SYSTEM_PROMPT }
+            val defaultPrompt = if (useCoordinateRuler) {
+                TranslatorSettings.DEFAULT_RULER_SYSTEM_PROMPT
+            } else {
+                TranslatorSettings.DEFAULT_SYSTEM_PROMPT
+            }
+            val effectiveSystemPrompt = systemPrompt.ifBlank { defaultPrompt }
             val formattedSysPrompt = TranslatorSettings.formatGeminiPrompt(
                 template = effectiveSystemPrompt,
                 sourceLang = sourceLang,

@@ -53,9 +53,14 @@ fun List<TranslatedBubble>.rescaleIfNeeded(
 object TranslationCache {
     private const val FILE_NAME = "translation-cache.json"
     private const val VERSION = 1
-    private const val SAVE_DELAY_MS = 700L
+    private const val SAVE_DELAY_MS = 250L
 
-    data class Stats(val pages: Int, val bytes: Long)
+    data class Stats(
+        val pages: Int,
+        val bytes: Long,
+        val lastLoadError: String? = null,
+        val lastSaveError: String? = null,
+    )
 
     private data class Key(val gallery: String, val pageIndex: Int)
 
@@ -65,8 +70,15 @@ object TranslationCache {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var saveJob: Job? = null
+    private var dirty = false
     @Volatile
     private var file: File? = null
+    @Volatile
+    var lastLoadError: String? = null
+        private set
+    @Volatile
+    var lastSaveError: String? = null
+        private set
 
     /** Reads the stored pages. Safe to call more than once. */
     fun initialize(context: Context) {
@@ -85,8 +97,16 @@ object TranslationCache {
         pageIndex: Int,
         currentBitmapWidth: Int = 0,
         currentBitmapHeight: Int = 0,
+        gidFallback: Long? = null,
     ): PageTranslation? {
-        val cached = synchronized(mapLock) { entries[Key(gallery, pageIndex)] } ?: return null
+        val cached = synchronized(mapLock) {
+            entries[Key(gallery, pageIndex)] ?: gidFallback?.let { gid ->
+                val prefix = "gallery:$gid:"
+                entries.entries.firstOrNull { (k, _) ->
+                    k.pageIndex == pageIndex && k.gallery.startsWith(prefix)
+                }?.value
+            }
+        } ?: return null
         if (currentBitmapWidth <= 0 || currentBitmapHeight <= 0) return cached
         val rescaled = cached.bubbles.rescaleIfNeeded(
             cachedWidth = cached.bitmapWidth,
@@ -100,6 +120,7 @@ object TranslationCache {
     fun put(gallery: String, pageIndex: Int, translation: PageTranslation) {
         synchronized(mapLock) {
             entries[Key(gallery, pageIndex)] = translation
+            dirty = true
             scheduleSaveLocked()
         }
     }
@@ -107,6 +128,7 @@ object TranslationCache {
     fun remove(gallery: String, pageIndex: Int) {
         synchronized(mapLock) {
             entries.remove(Key(gallery, pageIndex))
+            dirty = true
             scheduleSaveLocked()
         }
     }
@@ -114,14 +136,20 @@ object TranslationCache {
     fun removeAll(gallery: String) {
         synchronized(mapLock) {
             entries.keys.removeAll { it.gallery == gallery }
+            dirty = true
             scheduleSaveLocked()
         }
     }
 
     /** Cached pages of a gallery, used to hydrate the reader instantly. */
-    fun snapshot(gallery: String): Map<Int, PageTranslation> = synchronized(mapLock) {
-        entries.entries
+    fun snapshot(gallery: String, gidFallback: Long? = null): Map<Int, PageTranslation> = synchronized(mapLock) {
+        val exact = entries.entries
             .filter { it.key.gallery == gallery }
+            .associate { it.key.pageIndex to it.value }
+        if (exact.isNotEmpty() || gidFallback == null) return@synchronized exact
+        val prefix = "gallery:$gidFallback:"
+        entries.entries
+            .filter { it.key.gallery.startsWith(prefix) }
             .associate { it.key.pageIndex to it.value }
     }
 
@@ -131,7 +159,21 @@ object TranslationCache {
      */
     fun stats(): Stats {
         val count = synchronized(mapLock) { entries.size }
-        return Stats(count, file?.length() ?: 0L)
+        return Stats(
+            pages = count,
+            bytes = file?.length() ?: 0L,
+            lastLoadError = lastLoadError,
+            lastSaveError = lastSaveError,
+        )
+    }
+
+    /** Flushes any pending unsaved changes to disk immediately on Dispatchers.IO. */
+    fun flush() {
+        val needsSave = synchronized(mapLock) { dirty }
+        if (!needsSave || file == null) return
+        scope.launch {
+            drainSaves()
+        }
     }
 
     /** Deletes every stored page, for every gallery. */
@@ -139,6 +181,7 @@ object TranslationCache {
         val target: File?
         synchronized(mapLock) {
             entries.clear()
+            dirty = false
             saveJob?.cancel()
             saveJob = null
             target = file
@@ -146,35 +189,61 @@ object TranslationCache {
         scope.launch {
             synchronized(diskLock) {
                 target?.delete()
+                target?.parentFile?.let { dir ->
+                    File(dir, "$FILE_NAME.tmp").delete()
+                    File(dir, "$FILE_NAME.bak").delete()
+                }
             }
         }
     }
 
     private fun scheduleSaveLocked() {
         if (file == null) return
-        saveJob?.cancel()
+        if (saveJob?.isActive == true) return
         saveJob = scope.launch {
             delay(SAVE_DELAY_MS)
-            saveNow()
+            drainSaves()
         }
     }
 
-    private fun saveNow() {
+    private fun drainSaves() {
+        while (true) {
+            val snapshot = synchronized(mapLock) {
+                if (!dirty) return
+                dirty = false
+                entries.toMap()
+            }
+            writeSnapshot(snapshot)
+        }
+    }
+
+    private fun writeSnapshot(snapshot: Map<Key, PageTranslation>) {
         val target = file ?: return
-        val snapshot = synchronized(mapLock) { entries.toMap() }
         synchronized(diskLock) {
             runCatching {
+                target.parentFile?.mkdirs()
                 val encoded = encode(snapshot)
                 val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+                val bak = File(target.parentFile, "$FILE_NAME.bak")
                 tmp.writeText(encoded)
+                if (target.exists()) {
+                    runCatching { target.copyTo(bak, overwrite = true) }
+                }
                 if (!tmp.renameTo(target)) {
                     target.writeText(encoded)
                     tmp.delete()
                 }
+                lastSaveError = null
             }.onFailure {
+                lastSaveError = it.message ?: it.javaClass.simpleName
                 logcat("TranslationCache", it)
             }
         }
+    }
+
+    private fun Float.safeDouble(default: Double): Double {
+        val d = toDouble()
+        return if (d.isFinite()) d else default
     }
 
     private fun encode(snapshot: Map<Key, PageTranslation>): String {
@@ -204,14 +273,16 @@ object TranslationCache {
                                         put("t", bubble.boundingBox.top)
                                         put("r", bubble.boundingBox.right)
                                         put("b", bubble.boundingBox.bottom)
-                                        put("ws", bubble.widthScale.toDouble())
-                                        put("hs", bubble.heightScale.toDouble())
+                                        put("ws", bubble.widthScale.safeDouble(1.0))
+                                        put("hs", bubble.heightScale.safeDouble(1.0))
                                         // Optional values are omitted, never stored as
                                         // null: JSONObject.has() is true for a null
                                         // and optDouble() turns it into NaN.
-                                        bubble.customFontSizeSp?.let { put("fs", it.toDouble()) }
-                                        put("ox", bubble.offsetX.toDouble())
-                                        put("oy", bubble.offsetY.toDouble())
+                                        bubble.customFontSizeSp?.takeIf { it.isFinite() && it > 0f }?.let {
+                                            put("fs", it.toDouble())
+                                        }
+                                        put("ox", bubble.offsetX.safeDouble(0.0))
+                                        put("oy", bubble.offsetY.safeDouble(0.0))
                                         bubble.isVertical?.let { put("iv", it) }
                                         put("sfx", bubble.isSfx)
                                         put("exact", bubble.exactBox)
@@ -230,26 +301,44 @@ object TranslationCache {
     }
 
     private fun load(target: File) {
-        if (!target.exists()) return
-        runCatching {
-            val text = synchronized(diskLock) { target.readText() }
-            val root = JSONObject(text)
-            if (root.optInt("version") != VERSION) return@runCatching
-            val array = root.optJSONArray("entries") ?: return@runCatching
-            val loaded = HashMap<Key, PageTranslation>(array.length())
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                val gallery = item.optString("g")
-                if (gallery.isEmpty()) continue
-                val translation = decode(item) ?: continue
-                loaded[Key(gallery, translation.pageIndex)] = translation
+        val dir = target.parentFile
+        val candidates = listOfNotNull(
+            target,
+            dir?.let { File(it, "$FILE_NAME.tmp") },
+            dir?.let { File(it, "$FILE_NAME.bak") },
+        ).filter { it.exists() && it.length() > 0L }
+        if (candidates.isEmpty()) return
+
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            val loaded = runCatching {
+                val text = synchronized(diskLock) { candidate.readText() }
+                val root = JSONObject(text)
+                if (root.optInt("version") != VERSION) error("Unsupported cache version ${root.optInt("version")}")
+                val array = root.optJSONArray("entries") ?: error("Missing entries array")
+                val map = HashMap<Key, PageTranslation>(array.length())
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val gallery = item.optString("g")
+                    if (gallery.isEmpty()) continue
+                    val translation = decode(item) ?: continue
+                    map[Key(gallery, translation.pageIndex)] = translation
+                }
+                map
+            }.onFailure {
+                lastError = it
+                logcat("TranslationCache", it)
+            }.getOrNull()
+
+            if (loaded != null) {
+                synchronized(mapLock) {
+                    entries.putAll(loaded)
+                }
+                lastLoadError = null
+                return
             }
-            synchronized(mapLock) {
-                entries.putAll(loaded)
-            }
-        }.onFailure {
-            logcat("TranslationCache", it)
         }
+        lastLoadError = lastError?.let { it.message ?: it.javaClass.simpleName }
     }
 
     private fun decode(item: JSONObject): PageTranslation? = runCatching {

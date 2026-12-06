@@ -347,6 +347,15 @@ fun TranslatorSettingsDialog(
 
                 AnimatedVisibility(visible = openSection == SECTION_AI) {
                     Column {
+                        SettingSwitch(
+                            title = "Coordinate ruler",
+                            subtitle = "Draws a subtle 0-1000 coordinate ruler on the image sent to the AI to reduce box drift",
+                            checked = settings.visionCoordinateRuler,
+                            onCheckedChange = { settings.visionCoordinateRuler = it },
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
                         TabRow(
                             selectedTabIndex = selectedAiTab,
                             containerColor = Color.Transparent,
@@ -628,10 +637,28 @@ fun TranslatorSettingsDialog(
 
                                     PromptEditor(
                                         title = "System instructions",
-                                        value = settings.geminiSystemPrompt,
-                                        onValueChange = { settings.geminiSystemPrompt = it },
-                                        defaultValue = TranslatorSettings.DEFAULT_SYSTEM_PROMPT,
-                                        fieldLabel = "Translator rules (system prompt)",
+                                        value = if (settings.visionCoordinateRuler) {
+                                            settings.geminiRulerSystemPrompt
+                                        } else {
+                                            settings.geminiSystemPrompt
+                                        },
+                                        onValueChange = {
+                                            if (settings.visionCoordinateRuler) {
+                                                settings.geminiRulerSystemPrompt = it
+                                            } else {
+                                                settings.geminiSystemPrompt = it
+                                            }
+                                        },
+                                        defaultValue = if (settings.visionCoordinateRuler) {
+                                            TranslatorSettings.DEFAULT_RULER_SYSTEM_PROMPT
+                                        } else {
+                                            TranslatorSettings.DEFAULT_SYSTEM_PROMPT
+                                        },
+                                        fieldLabel = if (settings.visionCoordinateRuler) {
+                                            "Translator rules (system prompt) - Ruler enabled"
+                                        } else {
+                                            "Translator rules (system prompt)"
+                                        },
                                         hint = "💡 Sent as the system prompt; the image goes as the user turn. " +
                                             "This is where pronouns and per-panel gender, leaving signs untranslated " +
                                             "and the REJECT live.",
@@ -1061,10 +1088,28 @@ fun TranslatorSettingsDialog(
 
                                     PromptEditor(
                                         title = "System instructions",
-                                        value = settings.othersAiSystemPrompt,
-                                        onValueChange = { settings.othersAiSystemPrompt = it },
-                                        defaultValue = TranslatorSettings.DEFAULT_SYSTEM_PROMPT,
-                                        fieldLabel = "Translator rules (system prompt)",
+                                        value = if (settings.visionCoordinateRuler) {
+                                            settings.othersAiRulerSystemPrompt
+                                        } else {
+                                            settings.othersAiSystemPrompt
+                                        },
+                                        onValueChange = {
+                                            if (settings.visionCoordinateRuler) {
+                                                settings.othersAiRulerSystemPrompt = it
+                                            } else {
+                                                settings.othersAiSystemPrompt = it
+                                            }
+                                        },
+                                        defaultValue = if (settings.visionCoordinateRuler) {
+                                            TranslatorSettings.DEFAULT_RULER_SYSTEM_PROMPT
+                                        } else {
+                                            TranslatorSettings.DEFAULT_SYSTEM_PROMPT
+                                        },
+                                        fieldLabel = if (settings.visionCoordinateRuler) {
+                                            "Translator rules (system prompt) - Ruler enabled"
+                                        } else {
+                                            "Translator rules (system prompt)"
+                                        },
                                         hint = "💡 Sent as the system prompt; the image goes as the user turn. " +
                                             "This is where pronouns and per-panel gender, leaving signs untranslated " +
                                             "and the REJECT live.",
@@ -1504,6 +1549,23 @@ fun TranslatorSettingsDialog(
                                 text = formatBytes(stats.bytes),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (!stats.lastLoadError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Cache load error: ${stats.lastLoadError}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (!stats.lastSaveError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Cache save error: ${stats.lastSaveError}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
 

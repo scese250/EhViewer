@@ -23,6 +23,8 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.tooling.ComposeStackTraceMode
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.coroutineScope
 import coil3.EventListener
@@ -114,6 +116,13 @@ class EhApplication : Application(), SingletonImageLoader.Factory {
         // Loaded from disk here so re-opening a gallery (or the app) shows the
         // pages translated last time without any request.
         TranslationCache.initialize(this@EhApplication)
+        lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStop(owner: LifecycleOwner) {
+                    TranslationCache.flush()
+                }
+            },
+        )
         System.loadLibrary("ehviewer")
         launch {
             FavouriteStatusRouter.collect { info ->

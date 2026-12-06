@@ -136,13 +136,15 @@ class ReaderTranslationState(
      * Identity of this gallery inside [TranslationCache]. The reader state is
      * recreated on every visit, so the cache lives outside it.
      */
+    private val galleryGid: Long? = pageLoader.info?.gid
+
     private val galleryKey: String = pageLoader.info
         ?.let { "gallery:${it.gid}:${pageLoader.size}" }
         ?: "archive:${pageLoader.title}:${pageLoader.size}"
 
     init {
         // Re-entering a gallery shows the pages translated last time instantly.
-        TranslationCache.snapshot(galleryKey)
+        TranslationCache.snapshot(galleryKey, gidFallback = galleryGid)
             .forEach { (index, translation) ->
                 translations[index] = translation
                 statuses[index] = TranslationStatus.Done
@@ -273,7 +275,7 @@ class ReaderTranslationState(
                     sourceLang = settings.sourceLang,
                     secondarySourceLangs = settings.secondarySourceLangs,
                     targetLang = settings.targetLang,
-                    systemPrompt = settings.geminiSystemPrompt,
+                    systemPrompt = settings.activeGeminiSystemPrompt,
                     userPrompt = settings.geminiUserPrompt,
                     geminiApiKeys = settings.getGeminiApiKeys(),
                     geminiModel = settings.geminiModel,
@@ -287,7 +289,7 @@ class ReaderTranslationState(
                     othersAiApiKeys = settings.getOthersAiApiKeys(),
                     othersAiModel = settings.othersAiModel,
                     othersAiThinkingLevel = settings.othersAiThinkingLevel,
-                    othersAiSystemPrompt = settings.othersAiSystemPrompt,
+                    othersAiSystemPrompt = settings.activeOthersAiSystemPrompt,
                     othersAiUserPrompt = settings.othersAiUserPrompt,
                     ocrFallbackEnabled = settings.ocrFallbackEnabled,
                     ocrUseOthersAiForRejectedText = settings.ocrUseOthersAiForRejectedText,
@@ -295,6 +297,7 @@ class ReaderTranslationState(
                     ocrUserPrompt = settings.ocrUserPrompt,
                     singleApiBatch = settings.singleApiBatch,
                     batchSize = settings.batchSize,
+                    useCoordinateRuler = settings.visionCoordinateRuler,
                     onPhase = { phase ->
                         statuses[index] = when (phase) {
                             PageTranslator.Phase.VISION -> TranslationStatus.ReadingPage
@@ -386,7 +389,7 @@ class ReaderTranslationState(
 
     /** Page stored for this reader on a previous visit, if there is one. */
     private fun cached(index: Int): PageTranslation? = TranslationCache
-        .get(galleryKey, index)
+        .get(galleryKey, index, gidFallback = galleryGid)
         ?.also {
             translations[index] = it
             statuses[index] = TranslationStatus.Done
