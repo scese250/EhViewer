@@ -71,11 +71,14 @@ object TranslationCache {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var saveJob: Job? = null
     private var dirty = false
+
     @Volatile
     private var file: File? = null
+
     @Volatile
     var lastLoadError: String? = null
         private set
+
     @Volatile
     var lastSaveError: String? = null
         private set

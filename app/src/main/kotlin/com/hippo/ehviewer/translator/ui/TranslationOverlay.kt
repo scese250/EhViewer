@@ -639,7 +639,7 @@ fun TranslationOverlay(
                 Text(
                     text = buildString {
                         if (!debugHeader.isNullOrBlank()) appendLine(debugHeader)
-                        append("Img:${bitmapWidth}x${bitmapHeight} | Bubbles:${debugEntries.size} | Shifted:$shiftedCount")
+                        append("Img:${bitmapWidth}x$bitmapHeight | Bubbles:${debugEntries.size} | Shifted:$shiftedCount")
                         append("\nRED=AI/OCR raw | CYAN=App final | YEL=Shift")
                     },
                     color = Color.White,
