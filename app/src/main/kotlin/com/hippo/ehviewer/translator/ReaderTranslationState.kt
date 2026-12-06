@@ -12,6 +12,7 @@ import com.ehviewer.core.util.logcat
 import com.hippo.ehviewer.gallery.PageLoader
 import com.hippo.ehviewer.gallery.PageStatus
 import com.hippo.ehviewer.image.Image
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -464,7 +465,7 @@ class ReaderTranslationState(
         val parallel = if (settings.singleApiBatch) maxAhead.coerceAtLeast(1) else mainKeys.size.coerceAtLeast(1)
         coroutineScope {
             launch { currentPages.collect { target.value = it } }
-            val inFlight = ConcurrentHashMap.newKeySet<Int>()
+            val inFlight = Collections.synchronizedSet(mutableSetOf<Int>())
             var lastPage = -1
             while (isActive) {
                 val current = target.value
